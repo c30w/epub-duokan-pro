@@ -55,7 +55,26 @@ pip install fonttools
 
 ## 使用指导
 
-### 方式一：Windows 图形界面（推荐）
+### 方式一：在线网页版 DuoPub（推荐，免安装、适配手机与电脑）
+
+在线地址：**https://duopub.pages.dev/**
+
+DuoPub 是本项目的纯前端 Web 版本，基于 **JSZip + HarfBuzz WASM** 在浏览器本地完成 EPUB 解析与字体子集化，**原书绝不上传任何服务器**，电脑与手机浏览器均可直接使用。
+
+#### 使用步骤
+
+1. **导入书籍**：打开 [DuoPub](https://duopub.pages.dev/)，在桌面端直接将 1 本或多本 `.epub` 拖入虚线框（移动端点击选择本地文件即可）。
+2. **选择目标设备**（支持多选）：
+   - **Kindle（Send to Kindle）**：自动按本书实际汉字进行 WASM 字体子集化并内嵌多看开源字库，同时升级多看弹窗脚注、修正 `zh-CN` 语言标记（开启中文标点挤压）。
+   - **Kobo / KOReader**：零字体嵌入、零体积膨胀、秒级出片，直接映射到设备本机多看字库。
+3. **可选自定义字体**：展开「高级设置」可临时导入本地私藏 `.ttf / .otf` 字体替换任意槽位（仅存于浏览器内存，刷新即清除，不上传服务器）。
+4. **一键转换与获取**：点击 **开始转换**，完成后在结果列表点击 **下载 EPUB**：
+   - **Kindle 端**：点击结果旁的 **去推送 ↗** 直达亚马逊官方 Send to Kindle 页面上传 `*_KindleSTK.epub`；在 Kindle 打开书籍后，进入 **Aa → 字体 → 选择「出版商字体」** 即可完整还原多字体混排与弹窗脚注。
+   - **Kobo / KOReader 端**：先将本仓库 `open-fonts/` 中的 7 款开源字体复制到设备 `.adds/koreader/fonts/` 目录（仅需操作一次），再将 `*_KOReader.epub` 通过 USB 或 NAS 拷入；在 KOReader 底部菜单确认**关闭「忽略出版商样式」**、**开启「嵌入字体」**。
+
+> **提示**：Kindle 模式首次转换时会从 CDN 拉取所需开源字体并自动缓存到浏览器本地（IndexedDB），后续转换无需重复下载。
+
+### 方式二：Windows 图形界面（推荐）
 
 1. 确保已安装 Python 并执行 `pip install fonttools`。
 2. 双击运行 `DuokanEpubPro.exe`。
@@ -66,7 +85,7 @@ pip install fonttools
 5. 确认「多看字库」路径（默认自动指向程序同目录的 `open-fonts`），点击 **开始转换**。
 6. 转换完成后，默认在源文件同目录生成 `书名_KindleSTK.epub` 和/或 `书名_KOReader.epub`。
 
-### 方式二：命令行（跨平台）
+### 方式三：命令行（跨平台）
 
 ```bash
 # 同时生成 Kindle 与 KOReader 版本（输出到源文件同目录）
