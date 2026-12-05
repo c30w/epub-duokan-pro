@@ -335,6 +335,11 @@ code {
   background: var(--ko-soft);
 }
 
+.tag-fmt {
+  color: #6b21a8;
+  background: #f3e8ff;
+}
+
 .action-bar {
   display: flex;
   align-items: center;

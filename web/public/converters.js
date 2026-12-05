@@ -1,0 +1,665 @@
+// converters.js - 纯浏览器端 AZW3 / MOBI / FB2(.zip) -> 标准 EPUB 3 前置转换器
+// 转换产出标准 EPUB ArrayBuffer，无缝衔接 compiler.js 多看双端编译引擎
+
+let mobiParserModulePromise = null;
+
+async function getMobiParser() {
+  if (!mobiParserModulePromise) {
+    mobiParserModulePromise = import('./vendor/mobi-parser.mjs');
+  }
+  return mobiParserModulePromise;
+}
+
+export function detectFormat(filename) {
+  const low = String(filename || '').toLowerCase();
+  if (low.endsWith('.epub')) return 'epub';
+  if (low.endsWith('.azw3') || low.endsWith('.kf8')) return 'azw3';
+  if (low.endsWith('.mobi') || low.endsWith('.azw') || low.endsWith('.prc')) return 'mobi';
+  if (low.endsWith('.fb2.zip')) return 'fb2zip';
+  if (low.endsWith('.fb2')) return 'fb2';
+  return 'unknown';
+}
+
+export function stripBookExt(filename) {
+  return String(filename || 'book')
+    .replace(/\.fb2\.zip$/i, '')
+    .replace(/\.(epub|azw3|kf8|mobi|azw|prc|fb2)$/i, '');
+}
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function guessImageExt(mime, bytes) {
+  const m = String(mime || '').toLowerCase();
+  if (m.includes('png')) return ['.png', 'image/png'];
+  if (m.includes('gif')) return ['.gif', 'image/gif'];
+  if (m.includes('webp')) return ['.webp', 'image/webp'];
+  if (m.includes('svg')) return ['.svg', 'image/svg+xml'];
+  if (m.includes('jpeg') || m.includes('jpg')) return ['.jpg', 'image/jpeg'];
+  if (bytes && bytes.length >= 4) {
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return ['.png', 'image/png'];
+    }
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+      return ['.gif', 'image/gif'];
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+      return ['.jpg', 'image/jpeg'];
+    }
+  }
+  return ['.jpg', 'image/jpeg'];
+}
+
+function base64ToUint8Array(b64) {
+  const clean = b64.replace(/\s+/g, '');
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function wrapXhtml(title, bodyHtml, cssHrefs = []) {
+  const links = cssHrefs
+    .map(href => `  <link rel="stylesheet" type="text/css" href="${escapeXml(href)}" />`)
+    .join('\n');
+  return `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeXml(title)}</title>
+${links}
+</head>
+<body>
+${bodyHtml}
+</body>
+</html>
+`;
+}
+
+/**
+ * 将章节、样式、图片与目录组装为标准 EPUB 3（兼容 EPUB 2 NCX）
+ */
+async function assembleStandardEpub({ metadata, chapters, styles, images, coverImage, toc }) {
+  const JSZip = window.JSZip;
+  if (!JSZip) throw new Error('JSZip 未加载');
+
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  zip.file(
+    'META-INF/container.xml',
+    `<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>
+`
+  );
+
+  const manifestItems = [];
+  const spineItems = [];
+
+  // 1. 封面（若有）
+  let coverMeta = '';
+  if (coverImage) {
+    zip.file(`OEBPS/${coverImage.href}`, coverImage.bytes);
+    manifestItems.push(
+      `    <item id="cover-image" href="${escapeXml(coverImage.href)}" media-type="${coverImage.mime}" properties="cover-image"/>`
+    );
+    coverMeta = `    <meta name="cover" content="cover-image"/>`;
+    const coverXhtml = wrapXhtml(
+      metadata.title || 'Cover',
+      `<div style="text-align:center;margin:0;padding:0;"><img src="../${escapeXml(coverImage.href)}" alt="Cover" style="max-width:100%;max-height:100vh;"/></div>`
+    );
+    zip.file('OEBPS/Text/cover.xhtml', coverXhtml);
+    manifestItems.push('    <item id="cover-page" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>');
+    spineItems.push('    <itemref idref="cover-page"/>');
+  }
+
+  // 2. 图片资源
+  for (const img of images) {
+    zip.file(`OEBPS/${img.href}`, img.bytes);
+    manifestItems.push(
+      `    <item id="${escapeXml(img.id)}" href="${escapeXml(img.href)}" media-type="${img.mime}"/>`
+    );
+  }
+
+  // 3. CSS 样式
+  for (const st of styles) {
+    zip.file(`OEBPS/${st.href}`, st.css);
+    manifestItems.push(
+      `    <item id="${escapeXml(st.id)}" href="${escapeXml(st.href)}" media-type="text/css"/>`
+    );
+  }
+
+  // 4. 章节 XHTML
+  for (const ch of chapters) {
+    zip.file(`OEBPS/${ch.href}`, ch.xhtml);
+    manifestItems.push(
+      `    <item id="${escapeXml(ch.id)}" href="${escapeXml(ch.href)}" media-type="application/xhtml+xml"/>`
+    );
+    spineItems.push(`    <itemref idref="${escapeXml(ch.id)}"/>`);
+  }
+
+  // 5. 生成目录 nav.xhtml 与 toc.ncx
+  const effectiveToc = toc.length > 0
+    ? toc
+    : chapters.map((ch, idx) => ({ label: ch.title || `第 ${idx + 1} 章`, href: ch.href }));
+
+  const navLis = effectiveToc
+    .map(item => `      <li><a href="${escapeXml(item.href)}">${escapeXml(item.label)}</a></li>`)
+    .join('\n');
+  const navXhtml = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><meta charset="utf-8"/><title>目录</title></head>
+<body>
+  <nav epub:type="toc" id="toc">
+    <h1>目录</h1>
+    <ol>
+${navLis}
+    </ol>
+  </nav>
+</body>
+</html>
+`;
+  zip.file('OEBPS/nav.xhtml', navXhtml);
+  manifestItems.push('    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>');
+
+  const ncxPoints = effectiveToc
+    .map(
+      (item, idx) => `    <navPoint id="navPoint-${idx + 1}" playOrder="${idx + 1}">
+      <navLabel><text>${escapeXml(item.label)}</text></navLabel>
+      <content src="${escapeXml(item.href)}"/>
+    </navPoint>`
+    )
+    .join('\n');
+  const bookUuid = metadata.identifier || `urn:uuid:duopub-${Date.now()}`;
+  const tocNcx = `<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head>
+    <meta name="dtb:uid" content="${escapeXml(bookUuid)}"/>
+    <meta name="dtb:depth" content="1"/>
+  </head>
+  <docTitle><text>${escapeXml(metadata.title || 'Untitled')}</text></docTitle>
+  <navMap>
+${ncxPoints}
+  </navMap>
+</ncx>
+`;
+  zip.file('OEBPS/toc.ncx', tocNcx);
+  manifestItems.push('    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>');
+
+  // 6. content.opf
+  const title = metadata.title || 'Untitled';
+  const author = Array.isArray(metadata.author)
+    ? metadata.author.filter(Boolean).join(', ')
+    : (metadata.author || '');
+  const lang = metadata.language || 'zh-CN';
+  const modified = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+
+  const opf = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">${escapeXml(bookUuid)}</dc:identifier>
+    <dc:title>${escapeXml(title)}</dc:title>
+    ${author ? `<dc:creator>${escapeXml(author)}</dc:creator>` : ''}
+    <dc:language>${escapeXml(lang)}</dc:language>
+    ${metadata.publisher ? `<dc:publisher>${escapeXml(metadata.publisher)}</dc:publisher>` : ''}
+    ${metadata.description ? `<dc:description>${escapeXml(metadata.description)}</dc:description>` : ''}
+    <meta property="dcterms:modified">${modified}</meta>
+${coverMeta}
+  </metadata>
+  <manifest>
+${manifestItems.join('\n')}
+  </manifest>
+  <spine toc="ncx">
+${spineItems.join('\n')}
+  </spine>
+</package>
+`;
+  zip.file('OEBPS/content.opf', opf);
+
+  return zip.generateAsync({
+    type: 'arraybuffer',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 }
+  });
+}
+
+/**
+ * 将 AZW3 (KF8) / MOBI / PRC 转为标准 EPUB 3 ArrayBuffer
+ */
+async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
+  const { initKf8File, initMobiFile } = await getMobiParser();
+  const u8 = new Uint8Array(arrayBuffer);
+
+  let parser = null;
+  let actualType = fmt;
+
+  // AZW3 优先 KF8，若失败自动尝试 MOBI6；MOBI 优先尝试 KF8（兼容双核 MOBI/KF8），再回退 MOBI6
+  try {
+    parser = await initKf8File(u8);
+    actualType = 'KF8/AZW3';
+  } catch {
+    parser = await initMobiFile(u8);
+    actualType = 'MOBI';
+  }
+
+  try {
+    const meta = parser.getMetadata ? parser.getMetadata() : {};
+    const spine = parser.getSpine ? parser.getSpine() : [];
+    onLog(`  [格式解包] ${actualType} 书名「${meta.title || stripBookExt(filename)}」，共 ${spine.length} 个章节`);
+
+    const blobUrlToHref = new Map();
+    const images = [];
+    const styles = [];
+    let imgCounter = 0;
+    let cssCounter = 0;
+
+    async function captureBlob(blobUrl, kind) {
+      if (!blobUrl || !blobUrl.startsWith('blob:')) return null;
+      if (blobUrlToHref.has(blobUrl)) return blobUrlToHref.get(blobUrl);
+      try {
+        const resp = await fetch(blobUrl);
+        if (!resp.ok) return null;
+        if (kind === 'css') {
+          const cssText = await resp.text();
+          cssCounter++;
+          const id = `style_${cssCounter}`;
+          const href = `Styles/${id}.css`;
+          styles.push({ id, href, css: cssText });
+          blobUrlToHref.set(blobUrl, href);
+          return href;
+        }
+        const mime = resp.headers.get('content-type') || '';
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const [ext, resolvedMime] = guessImageExt(mime, bytes);
+        imgCounter++;
+        const id = `img_${imgCounter}`;
+        const href = `Images/${id}${ext}`;
+        images.push({ id, href, mime: resolvedMime, bytes });
+        blobUrlToHref.set(blobUrl, href);
+        return href;
+      } catch {
+        return null;
+      }
+    }
+
+    // 封面
+    let coverImage = null;
+    if (parser.getCoverImage) {
+      const coverUrl = parser.getCoverImage();
+      if (coverUrl && coverUrl.startsWith('blob:')) {
+        try {
+          const resp = await fetch(coverUrl);
+          if (resp.ok) {
+            const bytes = new Uint8Array(await resp.arrayBuffer());
+            const [ext, mime] = guessImageExt(resp.headers.get('content-type'), bytes);
+            coverImage = { href: `Images/cover${ext}`, mime, bytes };
+          }
+        } catch {
+          // ignore cover failure
+        }
+      }
+    }
+
+    // 章节提取与资源重写
+    const chapters = [];
+    const spineIdToHref = new Map();
+
+    for (let i = 0; i < spine.length; i++) {
+      const chInfo = spine[i];
+      const loaded = parser.loadChapter(chInfo.id);
+      if (!loaded || !loaded.html) continue;
+
+      const cssHrefsForChapter = [];
+      if (Array.isArray(loaded.css)) {
+        for (const cssPart of loaded.css) {
+          const savedHref = await captureBlob(cssPart.href, 'css');
+          if (savedHref) cssHrefsForChapter.push(`../${savedHref}`);
+        }
+      }
+
+      // 提取 HTML 中所有 blob: URL（主要是图片）并替换为相对路径
+      let html = loaded.html;
+      const blobMatches = [...new Set([...html.matchAll(/blob:[^\s"'<>)]+/g)].map(m => m[0]))];
+      for (const bUrl of blobMatches) {
+        const savedHref = await captureBlob(bUrl, 'image');
+        if (savedHref) {
+          html = html.split(bUrl).join(`../${savedHref}`);
+        }
+      }
+
+      // 剥离外层 <html>/<body> 避免嵌套
+      const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+      const innerHtml = bodyMatch ? bodyMatch[1] : html;
+
+      const chId = `ch_${String(i + 1).padStart(4, '0')}`;
+      const chHref = `Text/${chId}.xhtml`;
+      spineIdToHref.set(String(chInfo.id), chHref);
+
+      const hTitle = (innerHtml.match(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i)?.[1] || '')
+        .replace(/<[^>]+>/g, '')
+        .trim();
+
+      chapters.push({
+        id: chId,
+        href: chHref,
+        title: hTitle || `第 ${i + 1} 章`,
+        xhtml: wrapXhtml(hTitle || meta.title || `Chapter ${i + 1}`, innerHtml, cssHrefsForChapter)
+      });
+    }
+
+    if (chapters.length === 0) {
+      throw new Error('未能从该 AZW3/MOBI 文件中解析出正文内容（可能受 DRM 加密保护）');
+    }
+
+    // 目录扁平化映射
+    const toc = [];
+    const rawToc = parser.getToc ? parser.getToc() : [];
+    function walkToc(items) {
+      if (!Array.isArray(items)) return;
+      for (const it of items) {
+        let resolvedHref = null;
+        if (it.href && parser.resolveHref) {
+          try {
+            const res = parser.resolveHref(it.href);
+            if (res && res.id && spineIdToHref.has(String(res.id))) {
+              resolvedHref = spineIdToHref.get(String(res.id));
+            }
+          } catch {
+            // fallback below
+          }
+        }
+        if (it.label && resolvedHref) {
+          toc.push({ label: it.label.trim(), href: resolvedHref });
+        }
+        if (it.children) walkToc(it.children);
+      }
+    }
+    walkToc(rawToc);
+
+    onLog(`  [资源提取] ${chapters.length} 章节 · ${images.length + (coverImage ? 1 : 0)} 图片 · ${styles.length} 样式表`);
+    return await assembleStandardEpub({
+      metadata: {
+        title: meta.title || stripBookExt(filename),
+        author: meta.author || [],
+        publisher: meta.publisher || '',
+        language: meta.language || 'zh-CN',
+        description: meta.description || '',
+        identifier: meta.identifier || ''
+      },
+      chapters,
+      styles,
+      images,
+      coverImage,
+      toc
+    });
+  } finally {
+    if (parser && typeof parser.destroy === 'function') {
+      try {
+        parser.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * 解码 FB2 字节（自动识别 XML 声明中的 encoding，如 utf-8 / gbk / windows-1251 / utf-16）
+ */
+function decodeFb2Xml(bytes) {
+  // 检查 UTF-16 BOM
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes);
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes);
+  }
+  const headAscii = new TextDecoder('ascii', { fatal: false }).decode(bytes.subarray(0, 256));
+  const encMatch = headAscii.match(/encoding\s*=\s*["']([^"']+)["']/i);
+  const enc = (encMatch ? encMatch[1] : 'utf-8').toLowerCase();
+  try {
+    return new TextDecoder(enc).decode(bytes);
+  } catch {
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+}
+
+/**
+ * 将 FB2 / FB2.ZIP 转为标准 EPUB 3 ArrayBuffer
+ */
+async function convertFb2ToEpub(arrayBuffer, isZip, filename, onLog) {
+  let xmlBytes = new Uint8Array(arrayBuffer);
+  if (isZip) {
+    const JSZip = window.JSZip;
+    const z = await JSZip.loadAsync(arrayBuffer);
+    const fb2EntryName = Object.keys(z.files).find(k => !z.files[k].dir && k.toLowerCase().endsWith('.fb2'));
+    if (!fb2EntryName) throw new Error('该 .fb2.zip 压缩包中未找到 .fb2 文件');
+    xmlBytes = await z.file(fb2EntryName).async('uint8array');
+  }
+
+  const xmlText = decodeFb2Xml(xmlBytes);
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  if (doc.querySelector('parsererror')) {
+    throw new Error('FB2 XML 解析失败，请检查文件是否损坏');
+  }
+
+  const textOf = (root, sel) => root?.querySelector(sel)?.textContent?.trim() || '';
+  const titleInfo = doc.querySelector('description > title-info');
+  const title = textOf(titleInfo, 'book-title') || stripBookExt(filename);
+  const authorNodes = titleInfo ? [...titleInfo.querySelectorAll('author')] : [];
+  const authors = authorNodes
+    .map(a => [textOf(a, 'first-name'), textOf(a, 'middle-name'), textOf(a, 'last-name')].filter(Boolean).join(' '))
+    .filter(Boolean);
+  const lang = textOf(titleInfo, 'lang') || 'zh-CN';
+  const description = textOf(titleInfo, 'annotation');
+
+  // 1. 提取 <binary> 内嵌图片
+  const binaryIdToHref = new Map();
+  const images = [];
+  let imgIdx = 0;
+  for (const binEl of doc.querySelectorAll('binary')) {
+    const id = binEl.getAttribute('id');
+    if (!id) continue;
+    try {
+      const bytes = base64ToUint8Array(binEl.textContent || '');
+      const [ext, mime] = guessImageExt(binEl.getAttribute('content-type'), bytes);
+      imgIdx++;
+      const itemId = `fb2_img_${imgIdx}`;
+      const href = `Images/${itemId}${ext}`;
+      images.push({ id: itemId, href, mime, bytes });
+      binaryIdToHref.set(id, href);
+      binaryIdToHref.set(`#${id}`, href);
+    } catch {
+      // skip invalid binary
+    }
+  }
+
+  // 封面
+  let coverImage = null;
+  const coverRefEl = titleInfo?.querySelector('coverpage image');
+  if (coverRefEl) {
+    const rawHref = coverRefEl.getAttribute('l:href') || coverRefEl.getAttribute('xlink:href') || coverRefEl.getAttribute('href') || '';
+    const foundHref = binaryIdToHref.get(rawHref) || binaryIdToHref.get(rawHref.replace(/^#/, ''));
+    const foundIdx = images.findIndex(im => im.href === foundHref);
+    if (foundIdx >= 0) {
+      coverImage = images.splice(foundIdx, 1)[0];
+      binaryIdToHref.set(rawHref, coverImage.href);
+      binaryIdToHref.set(rawHref.replace(/^#/, ''), coverImage.href);
+    }
+  }
+
+  // 2. 收集脚注 <body name="notes">
+  const notesMap = new Map();
+  for (const bodyEl of doc.querySelectorAll('body[name="notes"]')) {
+    for (const sec of bodyEl.querySelectorAll('section[id]')) {
+      const noteId = sec.getAttribute('id');
+      const noteText = [...sec.querySelectorAll('p')].map(p => p.textContent.trim()).filter(Boolean).join(' ');
+      if (noteId && noteText) notesMap.set(noteId, noteText);
+    }
+  }
+
+  // 3. 递归转换 FB2 节点为语义 HTML
+  function renderNode(node, usedNotes) {
+    if (node.nodeType === 3) return escapeXml(node.nodeValue);
+    if (node.nodeType !== 1) return '';
+    const tag = node.localName.toLowerCase();
+    const childrenHtml = () => [...node.childNodes].map(c => renderNode(c, usedNotes)).join('');
+
+    switch (tag) {
+      case 'p':
+        return `<p>${childrenHtml()}</p>\n`;
+      case 'empty-line':
+        return '<p class="fb2-blank">&#160;</p>\n';
+      case 'emphasis':
+        return `<em>${childrenHtml()}</em>`;
+      case 'strong':
+        return `<strong>${childrenHtml()}</strong>`;
+      case 'strikethrough':
+        return `<del>${childrenHtml()}</del>`;
+      case 'sub':
+        return `<sub>${childrenHtml()}</sub>`;
+      case 'sup':
+        return `<sup>${childrenHtml()}</sup>`;
+      case 'code':
+        return `<code>${childrenHtml()}</code>`;
+      case 'subtitle':
+        return `<h3>${childrenHtml()}</h3>\n`;
+      case 'epigraph':
+      case 'cite':
+        return `<blockquote>${childrenHtml()}</blockquote>\n`;
+      case 'text-author':
+        return `<p class="fb2-author">${childrenHtml()}</p>\n`;
+      case 'poem':
+        return `<blockquote class="fb2-poem">${childrenHtml()}</blockquote>\n`;
+      case 'stanza':
+        return `<div class="fb2-stanza">${childrenHtml()}</div>\n`;
+      case 'v':
+        return `<p class="fb2-verse">${childrenHtml()}</p>\n`;
+      case 'image': {
+        const ref = node.getAttribute('l:href') || node.getAttribute('xlink:href') || node.getAttribute('href') || '';
+        const href = binaryIdToHref.get(ref) || binaryIdToHref.get(ref.replace(/^#/, ''));
+        return href ? `<figure><img src="../${escapeXml(href)}" alt=""/></figure>\n` : '';
+      }
+      case 'a': {
+        const ref = node.getAttribute('l:href') || node.getAttribute('xlink:href') || node.getAttribute('href') || '';
+        const type = (node.getAttribute('type') || '').toLowerCase();
+        if (type === 'note' && ref.startsWith('#')) {
+          const nid = ref.slice(1);
+          if (notesMap.has(nid)) {
+            usedNotes.add(nid);
+            return `<a class="duokan-footnote" epub:type="noteref" href="#fn_${escapeXml(nid)}">${childrenHtml()}</a>`;
+          }
+        }
+        return `<span>${childrenHtml()}</span>`;
+      }
+      case 'title':
+        return `<h2>${[...node.querySelectorAll('p')].map(p => escapeXml(p.textContent.trim())).join(' ')}</h2>\n`;
+      case 'section':
+        return `<section>\n${childrenHtml()}</section>\n`;
+      default:
+        return childrenHtml();
+    }
+  }
+
+  // 4. 提取正文 <body> 切分章节
+  const mainBody = [...doc.querySelectorAll('FictionBook > body')].find(
+    b => (b.getAttribute('name') || '').toLowerCase() !== 'notes'
+  ) || doc.querySelector('body');
+
+  if (!mainBody) throw new Error('FB2 文件中未找到正文 <body>');
+
+  const topSections = [...mainBody.children].filter(el => el.localName.toLowerCase() === 'section');
+  const sectionNodes = topSections.length > 0 ? topSections : [mainBody];
+
+  const baseCss = `body { line-height: 1.7; }
+p { text-indent: 2em; margin: 0.4em 0; }
+h1, h2, h3 { text-indent: 0; margin: 1em 0 0.6em; }
+blockquote { margin: 0.8em 1.5em; }
+.fb2-author { text-align: right; text-indent: 0; }
+.fb2-verse { text-indent: 0; margin: 0.15em 0; }
+.fb2-stanza { margin: 0.6em 0; }
+figure { text-align: center; margin: 1em 0; }
+figure img { max-width: 100%; height: auto; }
+`;
+
+  const chapters = [];
+  const toc = [];
+
+  sectionNodes.forEach((sec, idx) => {
+    const usedNotes = new Set();
+    const titleEl = [...sec.children].find(c => c.localName.toLowerCase() === 'title');
+    const secTitle = titleEl
+      ? [...titleEl.querySelectorAll('p')].map(p => p.textContent.trim()).filter(Boolean).join(' ')
+      : `第 ${idx + 1} 章`;
+
+    let bodyHtml = '';
+    for (const child of sec.childNodes) {
+      if (child === titleEl) {
+        bodyHtml += `<h1>${escapeXml(secTitle)}</h1>\n`;
+      } else {
+        bodyHtml += renderNode(child, usedNotes);
+      }
+    }
+
+    if (usedNotes.size > 0) {
+      const fnItems = [...usedNotes]
+        .map(nid => `  <li class="duokan-footnote-item" epub:type="footnote" id="fn_${escapeXml(nid)}">${escapeXml(notesMap.get(nid))}</li>`)
+        .join('\n');
+      bodyHtml += `<ol class="duokan-footnote-content">\n${fnItems}\n</ol>\n`;
+    }
+
+    const chId = `ch_${String(idx + 1).padStart(4, '0')}`;
+    const chHref = `Text/${chId}.xhtml`;
+    chapters.push({
+      id: chId,
+      href: chHref,
+      title: secTitle,
+      xhtml: wrapXhtml(secTitle, bodyHtml, ['../Styles/fb2_base.css'])
+    });
+    toc.push({ label: secTitle, href: chHref });
+  });
+
+  onLog(`  [格式解包] FB2 书名「${title}」，共 ${chapters.length} 个章节 · ${images.length + (coverImage ? 1 : 0)} 图片 · ${notesMap.size} 条脚注`);
+
+  return await assembleStandardEpub({
+    metadata: { title, author: authors, language: lang, description },
+    chapters,
+    styles: [{ id: 'fb2_base_css', href: 'Styles/fb2_base.css', css: baseCss }],
+    images,
+    coverImage,
+    toc
+  });
+}
+
+/**
+ * 统一入口：将用户选择的文件（EPUB / AZW3 / MOBI / FB2 / FB2.ZIP）转为标准 EPUB ArrayBuffer
+ */
+export async function convertToEpubBuffer(file, onLog = () => {}) {
+  const fmt = detectFormat(file.name);
+  const rawBuf = await file.arrayBuffer();
+  if (fmt === 'epub') {
+    return rawBuf;
+  }
+  if (fmt === 'azw3' || fmt === 'mobi') {
+    onLog(`  [前置转换] 检测到 ${fmt.toUpperCase()} 格式，正在浏览器内解包转为标准 EPUB 3...`);
+    return await convertMobiLikeToEpub(rawBuf, fmt, file.name, onLog);
+  }
+  if (fmt === 'fb2' || fmt === 'fb2zip') {
+    onLog(`  [前置转换] 检测到 FB2 格式，正在浏览器内解析转为标准 EPUB 3...`);
+    return await convertFb2ToEpub(rawBuf, fmt === 'fb2zip', file.name, onLog);
+  }
+  throw new Error(`不支持的文件格式: ${file.name}`);
+}

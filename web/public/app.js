@@ -1,5 +1,6 @@
 // app.js - DuoPub 在线转换工具交互逻辑
 import { buildEpubTarget } from './compiler.js';
+import { convertToEpubBuffer, detectFormat, stripBookExt } from './converters.js';
 
 const dropZone = document.getElementById('dropZone');
 const fileInput = document.getElementById('fileInput');
@@ -56,10 +57,11 @@ function renderFileList() {
   queuedFiles.forEach((file, idx) => {
     const li = document.createElement('li');
     li.className = 'file-item';
+    const fmt = detectFormat(file.name).toUpperCase().replace('FB2ZIP', 'FB2.ZIP');
     li.innerHTML = `
       <div class="file-meta">
         <span class="file-name" title="${file.name}">${file.name}</span>
-        <span class="file-size">${formatBytes(file.size)}</span>
+        <span class="file-size"><span class="tag tag-fmt">${fmt}</span> ${formatBytes(file.size)}</span>
       </div>
       <button class="btn-remove" type="button" title="移除" aria-label="移除 ${file.name}">×</button>
     `;
@@ -76,13 +78,20 @@ function renderFileList() {
 
 function addFiles(fileList) {
   let added = 0;
+  let skipped = 0;
   for (const file of fileList) {
-    if (!file.name.toLowerCase().endsWith('.epub')) continue;
+    if (detectFormat(file.name) === 'unknown') {
+      skipped++;
+      continue;
+    }
     const exists = queuedFiles.some(f => f.name === file.name && f.size === file.size);
     if (!exists) {
       queuedFiles.push(file);
       added++;
     }
+  }
+  if (skipped > 0) {
+    appendLog(`已忽略 ${skipped} 个不支持的文件（仅支持 .epub / .azw3 / .mobi / .fb2 / .fb2.zip）`);
   }
   if (added > 0) {
     renderFileList();
@@ -246,11 +255,20 @@ btnStart.addEventListener('click', async () => {
     for (let i = 0; i < queuedFiles.length; i++) {
       if (cancelRequested) break;
       const file = queuedFiles[i];
-      const baseName = file.name.replace(/\.epub$/i, '');
+      const baseName = stripBookExt(file.name);
       appendLog(`==================================================`);
       appendLog(`[${i + 1}/${queuedFiles.length}] 读取书籍: ${file.name} (${formatBytes(file.size)})`);
 
-      const buf = await file.arrayBuffer();
+      let buf;
+      try {
+        buf = await convertToEpubBuffer(file, appendLog);
+      } catch (err) {
+        appendLog(`[失败] 无法解析 ${file.name}: ${err.message || err}`);
+        console.error(err);
+        doneTasks += modes.length;
+        updateProgress(doneTasks, totalTasks);
+        continue;
+      }
 
       for (const mode of modes) {
         if (cancelRequested) break;

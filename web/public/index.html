@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DuoPub · 多看精排 EPUB 双端在线编译器</title>
-  <meta name="description" content="纯浏览器端多看精排 EPUB 双端编译器：一键生成 Kindle Send to Kindle（字体精准子集化+弹窗脚注）与 Kobo KOReader 专用 EPUB，零后端不上传文件。" />
+  <meta name="description" content="纯浏览器端多看精排电子书双端编译器：支持 EPUB / AZW3 / MOBI / FB2，一键生成 Kindle Send to Kindle（字体精准子集化+弹窗脚注）与 Kobo KOReader 专用 EPUB，零后端不上传文件。" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -29,12 +29,12 @@
       <!-- 1. 文件拖放区 -->
       <section class="card">
         <div class="card-head">
-          <h2>1. 选择待转换 EPUB 书籍</h2>
+          <h2>1. 选择待转换电子书（EPUB / AZW3 / MOBI / FB2）</h2>
           <button id="btnClear" class="btn-ghost" type="button" hidden>清空列表</button>
         </div>
 
-        <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="点击或拖入 EPUB 文件">
-          <input id="fileInput" type="file" accept=".epub,application/epub+zip" multiple hidden />
+        <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="点击或拖入 EPUB、AZW3、MOBI 或 FB2 文件">
+          <input id="fileInput" type="file" accept=".epub,.azw3,.kf8,.mobi,.azw,.prc,.fb2,.zip,application/epub+zip" multiple hidden />
           <div class="drop-icon" aria-hidden="true">
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -43,8 +43,8 @@
               <path d="M9 10l3-3 3 3"></path>
             </svg>
           </div>
-          <p class="drop-title">将 <code>.epub</code> 文件拖放到此处，或 <span class="link-like">点击选择文件</span></p>
-          <p class="drop-hint">支持单本或多本批量添加 · 自动保护原书内嵌字体 · 保留多看精排结构</p>
+          <p class="drop-title">将 <code>.epub</code> / <code>.azw3</code> / <code>.mobi</code> / <code>.fb2</code> 文件拖放到此处，或 <span class="link-like">点击选择文件</span></p>
+          <p class="drop-hint">支持单本或多本批量添加 · 非 EPUB 自动转为标准 EPUB 3 后再进行多看精排编译</p>
         </div>
 
         <ul id="fileList" class="file-list" hidden></ul>
