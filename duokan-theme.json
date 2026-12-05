@@ -1,0 +1,14 @@
+{
+  "fontsDir": "./open-fonts",
+  "license": "100% SIL Open Font License 1.1 (Commercial-Free)",
+  "slots": {
+    "songti":      "SourceHanSerifCN-Regular.otf",
+    "biaosong":    "SourceHanSerifCN-Bold.otf",
+    "kaiti":       "LXGWWenKai-Regular.ttf",
+    "fangsong":    "ZhuqueFangsong-Regular.ttf",
+    "heiti":       "SourceHanSansCN-Medium.otf",
+    "xihei":       "SourceHanSansCN-Light.otf",
+    "yuanti":      "jf-openhuninn-2.1.ttf",
+    "fallbackCJK": "SourceHanSerifCN-Regular.otf"
+  }
+}

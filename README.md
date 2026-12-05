@@ -1,0 +1,148 @@
+# epub-duokan-pro
+
+多看精排 EPUB 双端编译器：将多看（Duokan）或中文精排 EPUB 一键编译为 **Kindle (Send to Kindle)** 专用 EPUB 与 **Kobo / KOReader** 专用 EPUB，自动修复失效的外部字体引用并保留原书精排语义。
+
+## 功能特性
+
+- **双端精准输出**
+  - **Kindle (`*_KindleSTK.epub`)**：按全书实际出现的字符对字体进行精准子集化（Subset）后内嵌，显著减小文件体积并兼容亚马逊 Send to Kindle；同步升级多看脚注为标准 EPUB 3 弹窗脚注。
+  - **Kobo / KOReader (`*_KOReader.epub`)**：自动读取字体文件内部真实 Family Name，改写 CSS 直接调用设备本机字库，零体积膨胀、极速出片。
+- **智能字体归槽与白名单保护**
+  - 自动检测 EPUB 内真实存在的内嵌字体并加入白名单保护，不被覆盖。
+  - 将多看私有字体名（如 `DK-SONGTI`、`DK-KAITI`、`DK-HEITI` 等）及常见中文字体名按语义归入 8 个字体槽位（宋体、标宋、楷体、仿宋、黑体、细黑、圆体、CJK 兜底）。
+  - 支持西文衬线体（如 Times New Roman、Georgia 等）中英分流显示。
+- **开箱即用的开源字库**
+  - 仓库内置 7 款 **SIL Open Font License 1.1** 开源中文字体（位于 `open-fonts/`），无商业版权风险。
+- **GUI 与 CLI 双模式**
+  - 提供 Windows 桌面图形界面（`DuokanEpubPro.exe`），支持拖拽单个 EPUB 或整个文件夹批量转换。
+  - 提供纯 Python 命令行脚本（`duokan_epub_compiler.py`），可在 Windows / macOS / Linux 上直接运行。
+
+## 目录结构
+
+```text
+epub-duokan-pro/
+├── DuokanEpubPro.exe          # Windows GUI 启动程序（.NET Framework 4.0）
+├── DuokanEpubPro.cs           # Windows GUI 源码（WinForms）
+├── duokan_epub_compiler.py    # 核心编译与字体子集化引擎（Python）
+├── duokan-theme.json          # 字体目录与 8 槽位映射配置
+├── deploy-open-fonts.ps1      # 开源字体一键下载/更新与重编译脚本
+└── open-fonts/                # 内置 SIL OFL 1.1 开源中文字体目录
+    ├── SourceHanSerifCN-Regular.otf
+    ├── SourceHanSerifCN-Bold.otf
+    ├── SourceHanSansCN-Medium.otf
+    ├── SourceHanSansCN-Light.otf
+    ├── LXGWWenKai-Regular.ttf
+    ├── ZhuqueFangsong-Regular.ttf
+    └── jf-openhuninn-2.1.ttf
+```
+
+## 环境要求
+
+1. **Python 3.8+**（需已加入系统 `PATH`，Windows GUI 通过 `python` 命令调用核心脚本）
+2. **Python 依赖**：`fonttools`（用于读取字体元数据与字体子集化）
+
+```bash
+pip install fonttools
+```
+
+> 若在 Windows 上使用图形界面 `DuokanEpubPro.exe`，仅需系统自带的 .NET Framework 4.x，无需额外安装运行库。
+
+## 使用指导
+
+### 方式一：Windows 图形界面（推荐）
+
+1. 确保已安装 Python 并执行 `pip install fonttools`。
+2. 双击运行 `DuokanEpubPro.exe`。
+3. 将 `.epub` 文件或包含多个 EPUB 的文件夹直接拖入窗口（或点击「添加 EPUB...」/「添加文件夹...」）。
+4. 勾选目标设备：
+   - **Kindle (Send to Kindle 专用 EPUB)**
+   - **Kobo / KOReader 专用 EPUB**
+5. 确认「多看字库」路径（默认自动指向程序同目录的 `open-fonts`），点击 **开始转换**。
+6. 转换完成后，默认在源文件同目录生成 `书名_KindleSTK.epub` 和/或 `书名_KOReader.epub`。
+
+### 方式二：命令行（跨平台）
+
+```bash
+# 同时生成 Kindle 与 KOReader 版本（输出到源文件同目录）
+python duokan_epub_compiler.py --input "path/to/book.epub" --kindle --koreader
+
+# 仅生成 Kindle 版本，并指定输出目录与自定义字库目录
+python duokan_epub_compiler.py \
+  --input "path/to/book.epub" \
+  --outdir "path/to/output" \
+  --fonts-dir "./open-fonts" \
+  --kindle
+```
+
+#### 命令行参数说明
+
+| 参数 | 必填 | 说明 |
+| --- | :---: | --- |
+| `--input` | 是 | 输入的 `.epub` 文件路径 |
+| `--outdir` | 否 | 输出目录，留空则输出到源文件同目录 |
+| `--fonts-dir` | 否 | 字体目录路径，留空则读取 `duokan-theme.json` 中的 `fontsDir`（默认 `./open-fonts`） |
+| `--kindle` | 否 | 生成 Kindle Send to Kindle 专用 EPUB（`*_KindleSTK.epub`） |
+| `--koreader` | 否 | 生成 KOReader 专用 EPUB（`*_KOReader.epub`） |
+
+> **KOReader 配套提示**：若使用 `*_KOReader.epub`，请将 `open-fonts/` 中的字体文件一并复制到设备上的 KOReader 字体目录（通常为 `koreader/fonts/`），以便直接按内部字体名渲染。
+
+## 字体配置与自定义主题
+
+编辑 [duokan-theme.json](duokan-theme.json) 可自定义各语义槽位对应的字体文件：
+
+```json
+{
+  "fontsDir": "./open-fonts",
+  "license": "100% SIL Open Font License 1.1 (Commercial-Free)",
+  "slots": {
+    "songti":      "SourceHanSerifCN-Regular.otf",
+    "biaosong":    "SourceHanSerifCN-Bold.otf",
+    "kaiti":       "LXGWWenKai-Regular.ttf",
+    "fangsong":    "ZhuqueFangsong-Regular.ttf",
+    "heiti":       "SourceHanSansCN-Medium.otf",
+    "xihei":       "SourceHanSansCN-Light.otf",
+    "yuanti":      "jf-openhuninn-2.1.ttf",
+    "fallbackCJK": "SourceHanSerifCN-Regular.otf"
+  }
+}
+```
+
+- `fontsDir` 支持相对路径（相对于项目根目录）或绝对路径。
+- 如需重新拉取最新开源字体并重新编译 GUI，可运行 PowerShell 脚本：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy-open-fonts.ps1
+```
+
+## 开发说明
+
+### 核心模块职责
+
+- `duokan_epub_compiler.py`
+  - `classify_slot(family_name)`：根据字体名称正则匹配归入对应语义槽位。
+  - `strip_broken_font_faces(...)`：清理原书 CSS 中指向缺失文件或 `res:///` 的无效 `@font-face`。
+  - `extract_and_rewrite_families(...)`：提取原书使用的字体声明并按目标端（Kindle / KOReader）重写。
+  - `upgrade_duokan_xhtml(...)`：注入修补样式并将多看脚注升级为标准弹窗脚注结构。
+  - `subset_font_to_file(...)`：基于 `fontTools.subset` 对 Kindle 端字体按正文字符集精准裁剪。
+- `DuokanEpubPro.cs`
+  - 单文件 C# WinForms 桌面外壳，负责文件队列管理、拖拽交互、实时捕获 Python UTF-8 标准输出日志与进度条更新。
+
+### 重新编译 Windows GUI
+
+修改 `DuokanEpubPro.cs` 后，无需安装 Visual Studio，直接使用 Windows 自带的 .NET Framework 4.0 C# 编译器即可重编译：
+
+```powershell
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" `
+  /utf8output /target:winexe /out:DuokanEpubPro.exe `
+  /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+  DuokanEpubPro.cs
+```
+
+## 内置开源字体许可
+
+`open-fonts/` 目录下的全部字体均采用 **SIL Open Font License 1.1**：
+
+- **思源宋体 / 思源黑体（Source Han Serif CN / Source Han Sans CN）**：Adobe / Google
+- **霞鹜文楷（LXGW WenKai）**：LXGW
+- **朱雀仿宋（Zhuque Fangsong）**：TrionesType
+- **jf open 粉圆（jf-openhuninn）**：justfont
