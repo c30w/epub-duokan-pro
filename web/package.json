@@ -8,7 +8,7 @@
     "build": "node build.mjs"
   },
   "dependencies": {
-    "harfbuzzjs": "^0.4.12",
+    "harfbuzzjs": "^1.6.4",
     "jszip": "^3.10.1"
   }
 }
