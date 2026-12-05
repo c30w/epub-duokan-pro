@@ -12,6 +12,7 @@ async function getMobiParser() {
 
 export function detectFormat(filename) {
   const low = String(filename || '').toLowerCase();
+  if (low.endsWith('.kepub.epub') || low.endsWith('.kepub')) return 'kepub';
   if (low.endsWith('.epub')) return 'epub';
   if (low.endsWith('.azw3') || low.endsWith('.kf8')) return 'azw3';
   if (low.endsWith('.mobi') || low.endsWith('.azw') || low.endsWith('.prc')) return 'mobi';
@@ -22,8 +23,9 @@ export function detectFormat(filename) {
 
 export function stripBookExt(filename) {
   return String(filename || 'book')
+    .replace(/\.kepub\.epub$/i, '')
     .replace(/\.fb2\.zip$/i, '')
-    .replace(/\.(epub|azw3|kf8|mobi|azw|prc|fb2)$/i, '');
+    .replace(/\.(epub|kepub|azw3|kf8|mobi|azw|prc|fb2)$/i, '');
 }
 
 function escapeXml(str) {
@@ -340,6 +342,10 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
         }
       }
 
+      // 清理残留的 Kindle 私有属性（filepos / kindle:pos），避免 Kindle/KOReader 链接异常
+      html = html.replace(/\s+filepos\s*=\s*["'][^"']*["']/gi, '');
+      html = html.replace(/\s+href\s*=\s*["']kindle:[^"']*["']/gi, ' href="#"');
+
       // 剥离外层 <html>/<body> 避免嵌套
       const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
       const innerHtml = bodyMatch ? bodyMatch[1] : html;
@@ -375,7 +381,9 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
           try {
             const res = parser.resolveHref(it.href);
             if (res && res.id && spineIdToHref.has(String(res.id))) {
-              resolvedHref = spineIdToHref.get(String(res.id));
+              const baseHref = spineIdToHref.get(String(res.id));
+              const frag = res.selector && /^#[A-Za-z0-9_.:-]+$/.test(res.selector) ? res.selector : '';
+              resolvedHref = baseHref + frag;
             }
           } catch {
             // fallback below
@@ -645,13 +653,37 @@ figure img { max-width: 100%; height: auto; }
 }
 
 /**
- * 统一入口：将用户选择的文件（EPUB / AZW3 / MOBI / FB2 / FB2.ZIP）转为标准 EPUB ArrayBuffer
+ * 清理 KEPUB 中 Kobo 专有的 koboSpan 包装标签，还原为标准 EPUB
+ */
+async function normalizeKepubToEpub(arrayBuffer, onLog) {
+  const JSZip = window.JSZip;
+  const zip = await JSZip.loadAsync(arrayBuffer);
+  let cleanedFiles = 0;
+  for (const rel of Object.keys(zip.files)) {
+    if (zip.files[rel].dir || !/\.(xhtml|html|htm)$/i.test(rel)) continue;
+    let txt = await zip.file(rel).async('string');
+    if (txt.includes('koboSpan')) {
+      txt = txt.replace(/<span\b[^>]*class\s*=\s*["'][^"']*koboSpan[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi, '$1');
+      zip.file(rel, txt);
+      cleanedFiles++;
+    }
+  }
+  onLog(`  [KEPUB 清洗] 已移除 ${cleanedFiles} 个章节中的 koboSpan 专有标签`);
+  return zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+}
+
+/**
+ * 统一入口：将用户选择的文件（EPUB / KEPUB / AZW3 / MOBI / FB2 / FB2.ZIP）转为标准 EPUB ArrayBuffer
  */
 export async function convertToEpubBuffer(file, onLog = () => {}) {
   const fmt = detectFormat(file.name);
   const rawBuf = await file.arrayBuffer();
   if (fmt === 'epub') {
     return rawBuf;
+  }
+  if (fmt === 'kepub') {
+    onLog(`  [前置转换] 检测到 KEPUB 格式，正在清洗 Kobo 专有标记...`);
+    return await normalizeKepubToEpub(rawBuf, onLog);
   }
   if (fmt === 'azw3' || fmt === 'mobi') {
     onLog(`  [前置转换] 检测到 ${fmt.toUpperCase()} 格式，正在浏览器内解包转为标准 EPUB 3...`);

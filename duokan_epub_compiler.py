@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
 import argparse
+import base64
+import html as html_mod
 import json
 import os
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.parse
+import xml.etree.ElementTree as ET
 import zipfile
 from fontTools.subset import Options, Subsetter
 from fontTools.ttLib import TTFont
@@ -387,9 +391,14 @@ def build_target(epub_path, out_epub, target_mode, slot_paths, internal_names):
             css_lines.append('figcaption, .duokan-image-maintitle, .duokan-image-subtitle { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }')
             css_lines.append('ol.duokan-footnote-content, aside[epub|type="footnote"] { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }')
 
-        # 通用多看图文防拆页保护（不破坏原书布局）
+        # 通用多看图文防拆页、分页、链接与下划线样式修复（不破坏原书精排布局）
+        css_lines.append("body { page-break-before: auto; break-before: auto; }")
+        css_lines.append("img, svg { max-width: 100%; height: auto; }")
         css_lines.append(".duokan-image-single, figure { page-break-inside: avoid; break-inside: avoid; }")
         css_lines.append("h1, h2, h3, h4 { page-break-after: avoid; break-after: avoid; }")
+        css_lines.append("a { color: inherit; text-decoration: none; }")
+        css_lines.append('a.duokan-footnote, a[epub|type="noteref"] { text-decoration: none; border-bottom: none; vertical-align: super; font-size: 0.75em; line-height: 1; }')
+        css_lines.append("u, ins { text-decoration-thickness: 1px; text-underline-offset: 0.15em; }")
         open(patch_css_full, "w", encoding="utf-8").write("\n".join(css_lines) + "\n")
 
         # 4. 升级全部 XHTML（弹窗脚注 + 挂载补丁 CSS）
@@ -417,6 +426,156 @@ def build_target(epub_path, out_epub, target_mode, slot_paths, internal_names):
             print(f"  [多看智能归槽] {mapped_summary}")
 
 
+def strip_book_ext(path):
+    name = os.path.basename(path)
+    name = re.sub(r"\.(kepub\.epub|fb2\.zip)$", "", name, flags=re.I)
+    name = re.sub(r"\.(epub|kepub|azw3|kf8|mobi|azw|prc|fb2)$", "", name, flags=re.I)
+    return name
+
+
+def _convert_fb2_to_epub(fb2_path, out_epub):
+    """纯 Python 将 FB2 / FB2.ZIP 转为标准 EPUB 3"""
+    if fb2_path.lower().endswith(".fb2.zip"):
+        with zipfile.ZipFile(fb2_path, "r") as zf:
+            fb2_names = [n for n in zf.namelist() if n.lower().endswith(".fb2")]
+            if not fb2_names:
+                raise RuntimeError("该 .fb2.zip 中未找到 .fb2 文件")
+            raw_bytes = zf.read(fb2_names[0])
+    else:
+        raw_bytes = open(fb2_path, "rb").read()
+
+    root = ET.fromstring(raw_bytes)
+    ns_strip = lambda t: t.split("}", 1)[-1].lower() if "}" in t else t.lower()
+
+    title = strip_book_ext(fb2_path)
+    lang = "zh-CN"
+    for el in root.iter():
+        tag = ns_strip(el.tag)
+        if tag == "book-title" and el.text and el.text.strip():
+            title = el.text.strip()
+        elif tag == "lang" and el.text and el.text.strip():
+            lang = el.text.strip()
+
+    images = {}
+    for el in root.iter():
+        if ns_strip(el.tag) == "binary" and el.attrib.get("id") and el.text:
+            bid = el.attrib["id"]
+            ctype = el.attrib.get("content-type", "image/jpeg").lower()
+            ext = ".png" if "png" in ctype else (".gif" if "gif" in ctype else ".jpg")
+            images[bid] = (f"Images/{bid}{ext}", ctype, base64.b64decode("".join(el.text.split())))
+
+    bodies = [el for el in list(root) if ns_strip(el.tag) == "body"]
+    main_body = next((b for b in bodies if b.attrib.get("name", "").lower() != "notes"), bodies[0] if bodies else None)
+    if main_body is None:
+        raise RuntimeError("FB2 文件中未找到正文 <body>")
+
+    sections = [c for c in list(main_body) if ns_strip(c.tag) == "section"] or [main_body]
+
+    with tempfile.TemporaryDirectory(prefix="dk_fb2_") as td:
+        oebps = os.path.join(td, "OEBPS")
+        os.makedirs(os.path.join(oebps, "Text"), exist_ok=True)
+        os.makedirs(os.path.join(oebps, "Images"), exist_ok=True)
+        os.makedirs(os.path.join(td, "META-INF"), exist_ok=True)
+
+        open(os.path.join(td, "META-INF", "container.xml"), "w", encoding="utf-8").write(
+            '<?xml version="1.0" encoding="utf-8"?><container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+            '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>'
+            '</rootfiles></container>'
+        )
+
+        manifest_items = []
+        spine_items = []
+        nav_items = []
+
+        for idx, (bid, (href, mime, data)) in enumerate(images.items(), 1):
+            open(os.path.join(oebps, href), "wb").write(data)
+            manifest_items.append(f'    <item id="img_{idx}" href="{html_mod.escape(href)}" media-type="{mime}"/>')
+
+        for idx, sec in enumerate(sections, 1):
+            sec_title = f"第 {idx} 章"
+            paras = []
+            for el in sec.iter():
+                tag = ns_strip(el.tag)
+                txt = "".join(el.itertext()).strip()
+                if tag == "title" and txt:
+                    sec_title = txt
+                    paras.append(f"<h1>{html_mod.escape(txt)}</h1>")
+                elif tag == "p" and txt:
+                    paras.append(f"<p>{html_mod.escape(txt)}</p>")
+            ch_id = f"ch_{idx:04d}"
+            ch_href = f"Text/{ch_id}.xhtml"
+            xhtml = (
+                '<?xml version="1.0" encoding="utf-8"?><!DOCTYPE html>'
+                '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+                f'<head><meta charset="utf-8"/><title>{html_mod.escape(sec_title)}</title></head>'
+                f'<body>\n' + "\n".join(paras) + "\n</body></html>"
+            )
+            open(os.path.join(oebps, ch_href), "w", encoding="utf-8").write(xhtml)
+            manifest_items.append(f'    <item id="{ch_id}" href="{ch_href}" media-type="application/xhtml+xml"/>')
+            spine_items.append(f'    <itemref idref="{ch_id}"/>')
+            nav_items.append(f'      <li><a href="{ch_href}">{html_mod.escape(sec_title)}</a></li>')
+
+        nav_xhtml = (
+            '<?xml version="1.0" encoding="utf-8"?><!DOCTYPE html>'
+            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+            '<head><meta charset="utf-8"/><title>目录</title></head><body>'
+            '<nav epub:type="toc" id="toc"><h1>目录</h1><ol>\n' + "\n".join(nav_items) + '\n</ol></nav></body></html>'
+        )
+        open(os.path.join(oebps, "nav.xhtml"), "w", encoding="utf-8").write(nav_xhtml)
+        manifest_items.append('    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>')
+
+        opf = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            f'<dc:identifier id="bookid">urn:uuid:dk-fb2-{idx}</dc:identifier>'
+            f'<dc:title>{html_mod.escape(title)}</dc:title>'
+            f'<dc:language>{html_mod.escape(lang)}</dc:language>'
+            '</metadata><manifest>\n' + "\n".join(manifest_items) +
+            '\n  </manifest><spine>\n' + "\n".join(spine_items) + '\n  </spine></package>'
+        )
+        open(os.path.join(oebps, "content.opf"), "w", encoding="utf-8").write(opf)
+        pack_epub(td, out_epub)
+
+
+def prepare_epub_input(input_path, tmp_dir):
+    """将 KEPUB / FB2 / AZW3 / MOBI 预处理为标准 EPUB 路径"""
+    low = input_path.lower()
+    if low.endswith(".kepub.epub") or low.endswith(".kepub"):
+        print("  [前置转换] 检测到 KEPUB，清洗 koboSpan 专有标签...")
+        out_epub = os.path.join(tmp_dir, "normalized.epub")
+        with tempfile.TemporaryDirectory(prefix="dk_kepub_") as td:
+            with zipfile.ZipFile(input_path, "r") as zin:
+                zin.extractall(td)
+            for root, _, files in os.walk(td):
+                for fn in files:
+                    if fn.lower().endswith((".xhtml", ".html", ".htm")):
+                        fp = os.path.join(root, fn)
+                        txt = open(fp, "r", encoding="utf-8", errors="ignore").read()
+                        if "koboSpan" in txt:
+                            txt = re.sub(r'<span\b[^>]*class\s*=\s*["\'][^"\']*koboSpan[^"\']*["\'][^>]*>(.*?)</span>', r"\1", txt, flags=re.I | re.S)
+                            open(fp, "w", encoding="utf-8").write(txt)
+            pack_epub(td, out_epub)
+        return out_epub
+    if low.endswith(".epub"):
+        return input_path
+    if low.endswith(".fb2") or low.endswith(".fb2.zip"):
+        print("  [前置转换] 检测到 FB2，转换为标准 EPUB 3...")
+        out_epub = os.path.join(tmp_dir, "converted_fb2.epub")
+        _convert_fb2_to_epub(input_path, out_epub)
+        return out_epub
+    if low.endswith((".azw3", ".kf8", ".mobi", ".azw", ".prc")):
+        ebook_conv = shutil.which("ebook-convert")
+        if not ebook_conv:
+            raise RuntimeError("桌面版转换 AZW3/MOBI 需安装 Calibre（含 ebook-convert），或直接使用在线版 https://duopub.pages.dev/")
+        print(f"  [前置转换] 调用 Calibre ebook-convert 转换 {os.path.basename(input_path)} -> EPUB...")
+        out_epub = os.path.join(tmp_dir, "converted_kindle.epub")
+        subprocess.run([ebook_conv, input_path, out_epub], check=True)
+        return out_epub
+    raise RuntimeError(f"不支持的文件格式: {input_path}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
@@ -434,20 +593,23 @@ def main():
     for s, fam in internal_names.items():
         print(f"  · {s:10s} -> {fam} ({os.path.basename(slot_paths[s])})")
 
-    base_name = os.path.splitext(os.path.basename(args.input))[0]
+    base_name = strip_book_ext(args.input)
     out_dir = args.outdir or os.path.dirname(os.path.abspath(args.input))
 
-    if args.koreader:
-        out_ko = os.path.join(out_dir, f"{base_name}_KOReader.epub")
-        print(f"\n>>> 生成 KOReader 专用 EPUB -> {out_ko}")
-        build_target(args.input, out_ko, "koreader", slot_paths, internal_names)
-        print(f"[完成] {os.path.getsize(out_ko) / 1024 / 1024:.2f} MB")
+    with tempfile.TemporaryDirectory(prefix="dk_prep_") as prep_dir:
+        epub_input = prepare_epub_input(args.input, prep_dir)
 
-    if args.kindle:
-        out_kd = os.path.join(out_dir, f"{base_name}_KindleSTK.epub")
-        print(f"\n>>> 生成 Kindle (Send to Kindle) 专用 EPUB -> {out_kd}")
-        build_target(args.input, out_kd, "kindle", slot_paths, internal_names)
-        print(f"[完成] {os.path.getsize(out_kd) / 1024 / 1024:.2f} MB")
+        if args.koreader:
+            out_ko = os.path.join(out_dir, f"{base_name}_KOReader.epub")
+            print(f"\n>>> 生成 KOReader 专用 EPUB -> {out_ko}")
+            build_target(epub_input, out_ko, "koreader", slot_paths, internal_names)
+            print(f"[完成] {os.path.getsize(out_ko) / 1024 / 1024:.2f} MB")
+
+        if args.kindle:
+            out_kd = os.path.join(out_dir, f"{base_name}_KindleSTK.epub")
+            print(f"\n>>> 生成 Kindle (Send to Kindle) 专用 EPUB -> {out_kd}")
+            build_target(epub_input, out_kd, "kindle", slot_paths, internal_names)
+            print(f"[完成] {os.path.getsize(out_kd) / 1024 / 1024:.2f} MB")
 
 
 if __name__ == "__main__":

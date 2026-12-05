@@ -91,7 +91,7 @@ function addFiles(fileList) {
     }
   }
   if (skipped > 0) {
-    appendLog(`已忽略 ${skipped} 个不支持的文件（仅支持 .epub / .azw3 / .mobi / .fb2 / .fb2.zip）`);
+    appendLog(`已忽略 ${skipped} 个不支持的文件（仅支持 .epub / .kepub / .azw3 / .mobi / .fb2 / .fb2.zip）`);
   }
   if (added > 0) {
     renderFileList();

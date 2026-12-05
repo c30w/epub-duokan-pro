@@ -370,8 +370,14 @@ export async function buildEpubTarget(epubBuffer, targetMode, manifest, onLog = 
     cssLines.push('ol.duokan-footnote-content, aside[epub|type="footnote"] { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }');
   }
 
+  // 通用多看图文防拆页、分页、链接与下划线样式修复（不破坏原书精排布局）
+  cssLines.push('body { page-break-before: auto; break-before: auto; }');
+  cssLines.push('img, svg { max-width: 100%; height: auto; }');
   cssLines.push('.duokan-image-single, figure { page-break-inside: avoid; break-inside: avoid; }');
   cssLines.push('h1, h2, h3, h4 { page-break-after: avoid; break-after: avoid; }');
+  cssLines.push('a { color: inherit; text-decoration: none; }');
+  cssLines.push('a.duokan-footnote, a[epub|type="noteref"] { text-decoration: none; border-bottom: none; vertical-align: super; font-size: 0.75em; line-height: 1; }');
+  cssLines.push('u, ins { text-decoration-thickness: 1px; text-underline-offset: 0.15em; }');
   updatedTexts.set(patchCssFullRel, cssLines.join('\n') + '\n');
 
   // 4. 升级全部 XHTML（弹窗脚注 + 挂载补丁 CSS）

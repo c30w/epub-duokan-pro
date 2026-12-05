@@ -128,17 +128,25 @@ namespace DuokanEpubPro
             foreach (string path in dropped) AddPath(path);
         }
 
+        private static bool IsSupportedBook(string path)
+        {
+            string low = path.ToLowerInvariant();
+            return low.EndsWith(".epub") || low.EndsWith(".kepub") || low.EndsWith(".azw3")
+                || low.EndsWith(".kf8") || low.EndsWith(".mobi") || low.EndsWith(".azw")
+                || low.EndsWith(".prc") || low.EndsWith(".fb2") || low.EndsWith(".fb2.zip");
+        }
+
         private void AddPath(string path)
         {
-            if (File.Exists(path) && path.EndsWith(".epub", StringComparison.OrdinalIgnoreCase))
+            if (File.Exists(path) && IsSupportedBook(path))
             {
                 if (!lstFiles.Items.Contains(path)) lstFiles.Items.Add(path);
             }
             else if (Directory.Exists(path))
             {
-                foreach (string f in Directory.GetFiles(path, "*.epub", SearchOption.TopDirectoryOnly))
+                foreach (string f in Directory.GetFiles(path, "*.*", SearchOption.TopDirectoryOnly))
                 {
-                    if (!lstFiles.Items.Contains(f)) lstFiles.Items.Add(f);
+                    if (IsSupportedBook(f) && !lstFiles.Items.Contains(f)) lstFiles.Items.Add(f);
                 }
             }
         }
@@ -147,7 +155,7 @@ namespace DuokanEpubPro
         {
             using (OpenFileDialog ofd = new OpenFileDialog())
             {
-                ofd.Filter = "EPUB 电子书 (*.epub)|*.epub";
+                ofd.Filter = "电子书 (*.epub;*.kepub;*.azw3;*.mobi;*.fb2;*.fb2.zip)|*.epub;*.kepub;*.azw3;*.kf8;*.mobi;*.azw;*.prc;*.fb2;*.zip";
                 ofd.Multiselect = true;
                 if (ofd.ShowDialog() == DialogResult.OK)
                 {
