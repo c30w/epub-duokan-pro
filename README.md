@@ -13,6 +13,8 @@
   - 自动检测 EPUB 内真实存在的内嵌字体并加入白名单保护，不被覆盖。
   - 将多看私有字体名（如 `DK-SONGTI`、`DK-KAITI`、`DK-HEITI` 等）及常见中文字体名按语义归入 8 个字体槽位（宋体、标宋、楷体、仿宋、黑体、细黑、圆体、CJK 兜底）。
   - 支持西文衬线体（如 Times New Roman、Georgia 等）中英分流显示。
+- **多格式支持（网页版 DuoPub）**
+  - 在线版支持直接拖入 `.epub` / `.azw3` / `.kf8` / `.mobi` / `.azw` / `.prc` / `.fb2` / `.fb2.zip`；非 EPUB 格式在浏览器本地自动转为标准 EPUB 3 后再进行多看精排双端编译。
 - **开箱即用的开源字库**
   - 仓库内置 7 款 **SIL Open Font License 1.1** 开源中文字体（位于 `open-fonts/`），无商业版权风险。
 - **GUI 与 CLI 双模式**
@@ -28,8 +30,9 @@ epub-duokan-pro/
 ├── duokan_epub_compiler.py    # 核心编译与字体子集化引擎（Python）
 ├── duokan-theme.json          # 字体目录与 8 槽位映射配置
 ├── deploy-open-fonts.ps1      # 开源字体一键下载/更新与重编译脚本
+├── wrangler.jsonc             # Cloudflare Workers Static Assets 配置
 ├── web/                       # 纯浏览器端在线转换 Web 应用（HarfBuzz WASM + JSZip）
-│   ├── public/                # 前端源码与静态资源
+│   ├── public/                # 前端源码与静态资源（含 converters.js / compiler.js / subsetter.js）
 │   ├── build.mjs              # 组装 public + vendor + open-fonts 到 web/dist
 │   └── package.json
 └── open-fonts/                # 内置 SIL OFL 1.1 开源中文字体目录
@@ -59,20 +62,19 @@ pip install fonttools
 
 在线地址：**https://duopub.pages.dev/**
 
-DuoPub 是本项目的纯前端 Web 版本，基于 **JSZip + HarfBuzz WASM** 在浏览器本地完成 EPUB 解析与字体子集化，**原书绝不上传任何服务器**，电脑与手机浏览器均可直接使用。
+DuoPub 是本项目的纯前端 Web 版本，基于 **JSZip + HarfBuzz WASM + `@lingo-reader/mobi-parser`** 在浏览器本地完成电子书解析、格式转换与字体子集化，**原书绝不上传任何服务器**，电脑与手机浏览器均可直接使用。
 
 #### 使用步骤
 
-1. **导入书籍**：打开 [DuoPub](https://duopub.pages.dev/)，在桌面端直接将 1 本或多本 `.epub` 拖入虚线框（移动端点击选择本地文件即可）。
+1. **导入书籍**：打开 [DuoPub](https://duopub.pages.dev/)，在桌面端直接将 1 本或多本 `.epub` / `.azw3` / `.mobi` / `.fb2`（含 `.fb2.zip`）拖入虚线框（移动端点击选择本地文件即可）。
 2. **选择目标设备**（支持多选）：
    - **Kindle（Send to Kindle）**：自动按本书实际汉字进行 WASM 字体子集化并内嵌多看开源字库，同时升级多看弹窗脚注、修正 `zh-CN` 语言标记（开启中文标点挤压）。
    - **Kobo / KOReader**：零字体嵌入、零体积膨胀、秒级出片，直接映射到设备本机多看字库。
-3. **可选自定义字体**：展开「高级设置」可临时导入本地私藏 `.ttf / .otf` 字体替换任意槽位（仅存于浏览器内存，刷新即清除，不上传服务器）。
-4. **一键转换与获取**：点击 **开始转换**，完成后在结果列表点击 **下载 EPUB**：
+3. **一键转换与获取**：点击 **开始转换**，完成后在结果列表点击 **下载 EPUB**：
    - **Kindle 端**：点击结果旁的 **去推送 ↗** 直达亚马逊官方 Send to Kindle 页面上传 `*_KindleSTK.epub`；在 Kindle 打开书籍后，进入 **Aa → 字体 → 选择「出版商字体」** 即可完整还原多字体混排与弹窗脚注。
-   - **Kobo / KOReader 端**：先将本仓库 `open-fonts/` 中的 7 款开源字体复制到设备 `.adds/koreader/fonts/` 目录（仅需操作一次），再将 `*_KOReader.epub` 通过 USB 或 NAS 拷入；在 KOReader 底部菜单确认**关闭「忽略出版商样式」**、**开启「嵌入字体」**。
+   - **Kobo / KOReader 端**：展开页面底部「内置开源中文字库」可直接下载 7 款开源字体（或从本仓库 `open-fonts/` 复制）到设备 `.adds/koreader/fonts/` 目录（仅需操作一次），再将 `*_KOReader.epub` 拷入设备；在 KOReader 底部菜单确认**关闭「忽略出版商样式」**、**开启「嵌入字体」**。
 
-> **提示**：Kindle 模式首次转换时会从 CDN 拉取所需开源字体并自动缓存到浏览器本地（IndexedDB），后续转换无需重复下载。
+> **提示**：Kindle 模式首次转换时会按需从边缘节点拉取所需开源字体并缓存到浏览器内存，同一会话内批量转换多本书无需重复下载。
 
 ### 方式二：Windows 图形界面（推荐）
 
@@ -151,6 +153,10 @@ powershell -ExecutionPolicy Bypass -File .\deploy-open-fonts.ps1
   - `subset_font_to_file(...)`：基于 `fontTools.subset` 对 Kindle 端字体按正文字符集精准裁剪。
 - `DuokanEpubPro.cs`
   - 单文件 C# WinForms 桌面外壳，负责文件队列管理、拖拽交互、实时捕获 Python UTF-8 标准输出日志与进度条更新。
+- `web/public/`（DuoPub 纯前端引擎）
+  - `converters.js`：纯浏览器端 AZW3 / MOBI / FB2（含 `.fb2.zip`）转标准 EPUB 3 前置流水线。
+  - `compiler.js`：1:1 复刻 `duokan_epub_compiler.py` 的浏览器端双端编译引擎。
+  - `subsetter.js`：基于 HarfBuzz WASM（`harfbuzz-subset.wasm`）的 OTF/TTF 按字精准子集化模块。
 
 ### 本地构建 Web 版（Cloudflare Pages）
 
