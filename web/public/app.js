@@ -108,6 +108,9 @@ function appendResultItem(item) {
   li.className = 'result-item';
   const tagClass = item.mode === 'kindle' ? 'tag-kindle' : 'tag-ko';
   const tagLabel = item.mode === 'kindle' ? 'Kindle STK' : 'KOReader';
+  const pushBtnHtml = item.mode === 'kindle'
+    ? '<a class="btn-push" href="https://www.amazon.com/sendtokindle" target="_blank" rel="noopener noreferrer" title="打开亚马逊 Send to Kindle 网页上传刚才下载的 EPUB">去推送 ↗</a>'
+    : '';
   li.innerHTML = `
     <div class="result-meta">
       <span class="result-name" title="${item.filename}">${item.filename}</span>
@@ -116,7 +119,10 @@ function appendResultItem(item) {
         ${formatBytes(item.origSize)} → <strong>${formatBytes(item.blob.size)}</strong>
       </span>
     </div>
-    <a class="btn-download" href="${item.url}" download="${item.filename}">下载 EPUB</a>
+    <div class="result-actions">
+      <a class="btn-download" href="${item.url}" download="${item.filename}">下载 EPUB</a>
+      ${pushBtnHtml}
+    </div>
   `;
   resultListEl.appendChild(li);
 }
