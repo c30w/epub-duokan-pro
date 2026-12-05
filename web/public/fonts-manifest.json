@@ -1,0 +1,62 @@
+{
+  "license": "100% SIL Open Font License 1.1",
+  "basePath": "./open-fonts/",
+  "slots": {
+    "songti": {
+      "label": "正文宋体",
+      "file": "SourceHanSerifCN-Regular.otf",
+      "family": "Source Han Serif CN",
+      "display": "思源宋体 Regular",
+      "size": 11626108
+    },
+    "biaosong": {
+      "label": "标题标宋",
+      "file": "SourceHanSerifCN-Bold.otf",
+      "family": "Source Han Serif CN",
+      "display": "思源宋体 Bold",
+      "size": 12094680
+    },
+    "kaiti": {
+      "label": "引文楷体",
+      "file": "LXGWWenKai-Regular.ttf",
+      "family": "LXGW WenKai",
+      "display": "霞鹜文楷 Regular",
+      "size": 25928940
+    },
+    "fangsong": {
+      "label": "注释仿宋",
+      "file": "ZhuqueFangsong-Regular.ttf",
+      "family": "Zhuque Fangsong (technical preview)",
+      "display": "朱雀仿宋 Regular",
+      "size": 4817412
+    },
+    "heiti": {
+      "label": "一级黑体",
+      "file": "SourceHanSansCN-Medium.otf",
+      "family": "Source Han Sans CN",
+      "display": "思源黑体 Medium",
+      "size": 8406556
+    },
+    "xihei": {
+      "label": "细黑 / 代码",
+      "file": "SourceHanSansCN-Light.otf",
+      "family": "Source Han Sans CN",
+      "display": "思源黑体 Light",
+      "size": 8416432
+    },
+    "yuanti": {
+      "label": "装饰圆体",
+      "file": "jf-openhuninn-2.1.ttf",
+      "family": "jf-openhuninn-2.1",
+      "display": "jf open 粉圆 2.1",
+      "size": 4911464
+    },
+    "fallbackCJK": {
+      "label": "CJK 兜底",
+      "file": "SourceHanSerifCN-Regular.otf",
+      "family": "Source Han Serif CN",
+      "display": "思源宋体 Regular",
+      "size": 11626108
+    }
+  }
+}

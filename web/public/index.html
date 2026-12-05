@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DuoPub · 多看精排 EPUB 双端在线编译器</title>
+  <meta name="description" content="纯浏览器端多看精排 EPUB 双端编译器：一键生成 Kindle Send to Kindle（字体精准子集化+弹窗脚注）与 Kobo KOReader 专用 EPUB，零后端不上传文件。" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">D</div>
+        <div>
+          <h1>DuoPub <span class="badge-sub">epub-duokan-pro</span></h1>
+          <p class="subtitle">多看精排 EPUB 双端在线编译器 · Kindle STK &amp; Kobo KOReader</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="privacy-pill" title="全部解析、子集化与打包均在你的浏览器内通过 WebAssembly 完成，书籍永不离开本机">
+          <span class="dot"></span>100% 本地运算 · 不上传书籍
+        </span>
+        <a class="gh-link" href="https://github.com/c30w/epub-duokan-pro" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <!-- 1. 文件拖放区 -->
+      <section class="card">
+        <div class="card-head">
+          <h2>1. 选择待转换 EPUB 书籍</h2>
+          <button id="btnClear" class="btn-ghost" type="button" hidden>清空列表</button>
+        </div>
+
+        <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="点击或拖入 EPUB 文件">
+          <input id="fileInput" type="file" accept=".epub,application/epub+zip" multiple hidden />
+          <div class="drop-icon" aria-hidden="true">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+              <path d="M12 7v6"></path>
+              <path d="M9 10l3-3 3 3"></path>
+            </svg>
+          </div>
+          <p class="drop-title">将 <code>.epub</code> 文件拖放到此处，或 <span class="link-like">点击选择文件</span></p>
+          <p class="drop-hint">支持单本或多本批量添加 · 自动保护原书内嵌字体 · 保留多看精排结构</p>
+        </div>
+
+        <ul id="fileList" class="file-list" hidden></ul>
+      </section>
+
+      <!-- 2. 目标端选择 -->
+      <section class="card">
+        <div class="card-head">
+          <h2>2. 目标设备与编译选项</h2>
+        </div>
+
+        <div class="target-grid">
+          <label class="target-card">
+            <input id="chkKindle" type="checkbox" checked />
+            <div class="target-body">
+              <div class="target-title">
+                <span>Kindle (Send to Kindle)</span>
+                <span class="tag tag-kindle">*_KindleSTK.epub</span>
+              </div>
+              <p>使用 HarfBuzz WASM 按全书实际字符精准子集化并嵌入开源字体，升级多看脚注为标准 EPUB 3 弹窗脚注，修复 <code>zh-CN</code> 标点挤压。</p>
+            </div>
+          </label>
+
+          <label class="target-card">
+            <input id="chkKOReader" type="checkbox" checked />
+            <div class="target-body">
+              <div class="target-title">
+                <span>Kobo / KOReader</span>
+                <span class="tag tag-ko">*_KOReader.epub</span>
+              </div>
+              <p>改写 CSS 精准映射设备本机开源字库真实字体名，零体积膨胀、秒级出片（需将下方开源字体放入设备 <code>koreader/fonts/</code>）。</p>
+            </div>
+          </label>
+        </div>
+
+        <div class="action-bar">
+          <button id="btnStart" class="btn-primary" type="button" disabled>开始转换</button>
+          <button id="btnStop" class="btn-secondary" type="button" hidden>中止</button>
+          <div class="progress-wrap" id="progressWrap" hidden>
+            <div class="progress-track">
+              <div class="progress-fill" id="progressFill"></div>
+            </div>
+            <span id="progressText" class="progress-text">0 / 0</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 转换结果下载区 -->
+      <section id="resultSection" class="card" hidden>
+        <div class="card-head">
+          <h2>3. 转换结果</h2>
+          <button id="btnDownloadAll" class="btn-ghost" type="button" hidden>全部下载</button>
+        </div>
+        <ul id="resultList" class="result-list"></ul>
+      </section>
+
+      <!-- 4. 实时日志 -->
+      <section class="card">
+        <div class="card-head">
+          <h2>实时编译日志</h2>
+          <button id="btnClearLog" class="btn-ghost" type="button">清空日志</button>
+        </div>
+        <pre id="logOutput" class="log-box">就绪。添加 EPUB 书籍后点击「开始转换」，全部运算均在本地浏览器内执行。</pre>
+      </section>
+
+      <!-- 5. 内置开源字库清单 -->
+      <section class="card">
+        <details class="fonts-details">
+          <summary>
+            <span>内置开源中文字库（100% SIL OFL 1.1 · 点击展开查看或下载供 KOReader 使用）</span>
+          </summary>
+          <div class="fonts-note">
+            Kindle 模式会在转换时按需从边缘节点自动拉取并缓存在浏览器内存；KOReader 用户可直接下载下方字体文件并复制到设备的 <code>koreader/fonts/</code> 目录。
+          </div>
+          <div id="fontTableWrap" class="font-table-wrap"></div>
+        </details>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p>
+        Powered by <strong>epub-duokan-pro</strong> · HarfBuzz WASM + JSZip ·
+        内置思源宋体 / 思源黑体 / 霞鹜文楷 / 朱雀仿宋 / jf open 粉圆（SIL OFL 1.1）
+      </p>
+    </footer>
+  </div>
+
+  <script src="./vendor/jszip.min.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

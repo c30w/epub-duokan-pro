@@ -1,0 +1,14 @@
+{
+  "name": "duopub-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DuoPub - 纯浏览器端多看精排 EPUB 双端在线编译器 (Kindle STK & Kobo KOReader)",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "harfbuzzjs": "^0.4.12",
+    "jszip": "^3.10.1"
+  }
+}

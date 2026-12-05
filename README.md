@@ -2,6 +2,8 @@
 
 多看精排 EPUB 双端编译器：将多看（Duokan）或中文精排 EPUB 一键编译为 **Kindle (Send to Kindle)** 专用 EPUB 与 **Kobo / KOReader** 专用 EPUB，自动修复失效的外部字体引用并保留原书精排语义。
 
+- **在线体验（纯浏览器本地运行，零上传）**：https://duopub.pages.dev
+
 ## 功能特性
 
 - **双端精准输出**
@@ -26,6 +28,10 @@ epub-duokan-pro/
 ├── duokan_epub_compiler.py    # 核心编译与字体子集化引擎（Python）
 ├── duokan-theme.json          # 字体目录与 8 槽位映射配置
 ├── deploy-open-fonts.ps1      # 开源字体一键下载/更新与重编译脚本
+├── web/                       # 纯浏览器端在线转换 Web 应用（HarfBuzz WASM + JSZip）
+│   ├── public/                # 前端源码与静态资源
+│   ├── build.mjs              # 组装 public + vendor + open-fonts 到 web/dist
+│   └── package.json
 └── open-fonts/                # 内置 SIL OFL 1.1 开源中文字体目录
     ├── SourceHanSerifCN-Regular.otf
     ├── SourceHanSerifCN-Bold.otf
@@ -126,6 +132,15 @@ powershell -ExecutionPolicy Bypass -File .\deploy-open-fonts.ps1
   - `subset_font_to_file(...)`：基于 `fontTools.subset` 对 Kindle 端字体按正文字符集精准裁剪。
 - `DuokanEpubPro.cs`
   - 单文件 C# WinForms 桌面外壳，负责文件队列管理、拖拽交互、实时捕获 Python UTF-8 标准输出日志与进度条更新。
+
+### 本地构建 Web 版（Cloudflare Pages）
+
+```bash
+cd web
+npm install
+npm run build
+# 生成的 web/dist 目录可直接部署到 Cloudflare Pages
+```
 
 ### 重新编译 Windows GUI
 

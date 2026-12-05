@@ -9,6 +9,10 @@ venv/
 *.epub
 *.pdf
 
+# Web 构建与依赖
+web/node_modules/
+web/dist/
+
 # 临时与系统文件
 *.log
 *.tmp
