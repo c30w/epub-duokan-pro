@@ -13,11 +13,11 @@ if (-not (Test-Path $OpenFontsDir)) {
 
 # 1. Download 100% SIL OFL 1.1 Open-Source CJK Fonts
 $FontDownloads = @(
-    @{ Name = "SourceHanSerifCN-Regular.otf"; Url = "https://raw.githubusercontent.com/adobe-fonts/source-han-serif/release/SubsetOTF/CN/SourceHanSerifCN-Regular.otf" },
+    @{ Name = "SourceHanSerifCN-Medium.otf";  Url = "https://raw.githubusercontent.com/adobe-fonts/source-han-serif/release/SubsetOTF/CN/SourceHanSerifCN-Medium.otf" },
     @{ Name = "SourceHanSerifCN-Bold.otf";    Url = "https://raw.githubusercontent.com/adobe-fonts/source-han-serif/release/SubsetOTF/CN/SourceHanSerifCN-Bold.otf" },
     @{ Name = "SourceHanSansCN-Medium.otf";   Url = "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/release/SubsetOTF/CN/SourceHanSansCN-Medium.otf" },
-    @{ Name = "SourceHanSansCN-Light.otf";    Url = "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/release/SubsetOTF/CN/SourceHanSansCN-Light.otf" },
-    @{ Name = "LXGWWenKai-Regular.ttf";       Url = "https://github.com/lxgw/LxgwWenKai/releases/latest/download/LXGWWenKai-Regular.ttf" },
+    @{ Name = "SourceHanSansCN-Regular.otf";  Url = "https://raw.githubusercontent.com/adobe-fonts/source-han-sans/release/SubsetOTF/CN/SourceHanSansCN-Regular.otf" },
+    @{ Name = "LXGWWenKai-Medium.ttf";        Url = "https://github.com/lxgw/LxgwWenKai/releases/latest/download/LXGWWenKai-Medium.ttf" },
     @{ Name = "ZhuqueFangsong-Regular.ttf";   Url = "https://raw.githubusercontent.com/KonghaYao/chinese-free-web-font-storage/branch/packages/zqfs/fonts/ZhuqueFangsong-Regular.ttf" },
     @{ Name = "jf-openhuninn-2.1.ttf";        Url = "https://github.com/justfont/open-huninn-font/releases/latest/download/jf-openhuninn-2.1.ttf" }
 )
@@ -43,14 +43,14 @@ $ThemeJson = @'
   "fontsDir": "./open-fonts",
   "license": "100% SIL Open Font License 1.1 (Commercial-Free)",
   "slots": {
-    "songti":      "SourceHanSerifCN-Regular.otf",
+    "songti":      "SourceHanSerifCN-Medium.otf",
     "biaosong":    "SourceHanSerifCN-Bold.otf",
-    "kaiti":       "LXGWWenKai-Regular.ttf",
+    "kaiti":       "LXGWWenKai-Medium.ttf",
     "fangsong":    "ZhuqueFangsong-Regular.ttf",
     "heiti":       "SourceHanSansCN-Medium.otf",
-    "xihei":       "SourceHanSansCN-Light.otf",
+    "xihei":       "SourceHanSansCN-Regular.otf",
     "yuanti":      "jf-openhuninn-2.1.ttf",
-    "fallbackCJK": "SourceHanSerifCN-Regular.otf"
+    "fallbackCJK": "SourceHanSerifCN-Medium.otf"
   }
 }
 '@

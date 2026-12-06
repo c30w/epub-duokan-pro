@@ -114,11 +114,13 @@ function stripBrokenFontFaces(cssText, existingFontBasenames, embeddedWhitelist)
 
 function extractAndRewriteFamilies(cssText, embeddedWhitelist, usedSlots, familyToSlot, rewriteMap = null) {
   return cssText.replace(/(font-family\s*:\s*)([^;}{]+)/gi, (_, prefix, rawVal) => {
-    const items = rawVal.split(',').map(x => x.trim());
+    const hasImportant = /!important\s*$/i.test(rawVal);
+    const valClean = rawVal.replace(/!important\s*$/i, '').trim();
+    const items = valClean.split(',').map(x => x.trim());
     const newItems = [];
     for (const it of items) {
       const clean = it.trim().replace(/^["']+|["']+$/g, '').trim();
-      if (!clean) continue;
+      if (!clean || clean.toLowerCase() === 'none') continue;
       if (GENERIC_FAMILIES.has(clean.toLowerCase()) || embeddedWhitelist.has(clean)) {
         newItems.push(it);
         continue;
@@ -145,7 +147,7 @@ function extractAndRewriteFamilies(cssText, embeddedWhitelist, usedSlots, family
         }
       }
     }
-    return prefix + newItems.join(', ');
+    return prefix + newItems.join(', ') + (hasImportant ? ' !important' : '');
   });
 }
 
@@ -375,8 +377,8 @@ export async function buildEpubTarget(epubBuffer, targetMode, manifest, onLog = 
   cssLines.push('img, svg { max-width: 100%; height: auto; }');
   cssLines.push('.duokan-image-single, figure { page-break-inside: avoid; break-inside: avoid; }');
   cssLines.push('h1, h2, h3, h4 { page-break-after: avoid; break-after: avoid; }');
-  cssLines.push('a { color: inherit; text-decoration: none; }');
-  cssLines.push('a.duokan-footnote, a[epub|type="noteref"] { text-decoration: none; border-bottom: none; vertical-align: super; font-size: 0.75em; line-height: 1; }');
+  cssLines.push('a[href] { color: inherit; text-decoration: underline !important; text-underline-offset: 2px; }');
+  cssLines.push('a.duokan-footnote, a[epub|type="noteref"] { text-decoration: underline !important; vertical-align: super; font-size: 0.78em; line-height: 1; }');
   cssLines.push('u, ins { text-decoration-thickness: 1px; text-underline-offset: 0.15em; }');
   updatedTexts.set(patchCssFullRel, cssLines.join('\n') + '\n');
 
