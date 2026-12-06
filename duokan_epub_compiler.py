@@ -54,19 +54,19 @@ def classify_slot(family_name):
     n = family_name.strip()
     if re.match(r"^(times|times new roman|georgia|garamond|palatino|cambria|baskerville)$", n, re.I):
         return "western_serif"
-    if re.search(r"xihei|细黑|light|code|consolas|courier|mying|英黑|dk-xiheiti|dk-code", n, re.I):
+    if re.search(r"xihei|细黑|light|code|consolas|courier|mying|英黑|dk-xiheiti|dk-code|^xht$", n, re.I):
         return "xihei"
-    if re.search(r"pingfang|苹方|hiragino|heiti|黑体|黑|sans|雅黑|yahei|lanting|兰亭|dk-heiti|^h1$|^h1\s|^ht$", n, re.I):
+    if re.search(r"pingfang|苹方|hiragino|heiti|黑体|黑|sans|gothic|雅黑|yahei|lanting|兰亭|fzlth|fzltzh|fzhei|sthei|hyqh|qihei|^lth$|dk-heiti|^h1$|^h1\s|^ht$", n, re.I):
         return "heiti"
-    if re.search(r"fangsong|仿宋|dk-fangsong|^fs$", n, re.I):
+    if re.search(r"fangsong|仿宋|fzfs|fzfangsong|stfangsong|stfang|dk-fangsong|^fs$", n, re.I):
         return "fangsong"
-    if re.search(r"kaiti|楷体|楷|wenkai|标楷|dk-kaiti|^kt$|^ktpy$", n, re.I):
+    if re.search(r"kaiti|楷体|楷|wenkai|标楷|fzkai|fzkt|hykt|stkaiti|stkai|mkai|dk-kaiti|^kt$|^ktpy$", n, re.I):
         return "kaiti"
-    if re.search(r"yuanti|圆体|幼圆|youyuan|yuan|^yt$", n, re.I):
+    if re.search(r"yuanti|圆体|幼圆|youyuan|yuan|fzyt|hyyt|fzxy|^fzy\d*|^yt$", n, re.I):
         return "yuanti"
-    if re.search(r"biaosong|标宋|shusong|书宋|huali|华隶|dk-xiaobiaosong|^h2$|^h2\s|^h3$|^h3\s", n, re.I):
+    if re.search(r"biaosong|标宋|xiaobiao|fzxbs|fzbs|stzhongsong|^xbs$|shusong|书宋|huali|华隶|dk-xiaobiaosong|^h2$|^h2\s|^h3$|^h3\s", n, re.I):
         return "biaosong"
-    if re.search(r"songti|宋体|宋|song|mincho|明体|明朝|dk-songti|dk-serif|華新|华新|^zw$|^zw-|^st$", n, re.I):
+    if re.search(r"songti|宋体|宋|song|mincho|明体|明朝|fzsong|stsong|simsun|nsimsun|dk-songti|dk-serif|華新|华新|^zw$|^zw-|^st$", n, re.I):
         return "songti"
     return "songti"
 
@@ -315,6 +315,10 @@ def build_target(epub_path, out_epub, target_mode, slot_paths, internal_names):
 
         # 2. 第一遍：清洗 CSS 失效 @font-face，识别内嵌白名单与外部字体
         rewrite_map = internal_names if target_mode == "koreader" else None
+        has_blockquote = False
+        has_caption = False
+        has_footnote = False
+
         for root, _, files in os.walk(work_dir):
             for f in files:
                 full = os.path.join(root, f)
@@ -326,47 +330,73 @@ def build_target(epub_path, out_epub, target_mode, slot_paths, internal_names):
                     open(full, "w", encoding="utf-8").write(txt)
                 elif low.endswith((".xhtml", ".html", ".htm")):
                     txt = open(full, "r", encoding="utf-8", errors="ignore").read()
-                    plain = re.sub(r"<[^>]+>", "", txt)
-                    if re.search(r"[\u4e00-\u9fff]", plain):
+                    if not has_cjk and re.search(r"[\u4e00-\u9fff]", txt):
                         has_cjk = True
-                    all_chars.update(plain)
+                    if not has_blockquote and re.search(r"<blockquote\b", txt, re.I):
+                        has_blockquote = True
+                    if not has_caption and re.search(r"<figcaption\b|duokan-image-(?:main|sub)title", txt, re.I):
+                        has_caption = True
+                    if not has_footnote and re.search(r'epub:type\s*=\s*["\'](?:footnote|rearnote|endnote)["\']|duokan-footnote-content|class\s*=\s*["\'][^"\']*(?:fnote|zhusi|zhushi)[^"\']*["\']', txt, re.I):
+                        has_footnote = True
+                    if target_mode == "kindle":
+                        plain = re.sub(r"<[^>]+>", "", txt)
+                        all_chars.update(plain)
+                    changed = False
                     # 处理内联 <style>
-                    def style_repl(m):
-                        s = strip_broken_font_faces(m.group(2), existing_fonts, embedded_whitelist)
-                        s = extract_and_rewrite_families(s, embedded_whitelist, used_slots, family_to_slot, rewrite_map)
-                        return m.group(1) + s + m.group(3)
-                    txt = re.sub(r"(<style\b[^>]*>)(.*?)(</style>)", style_repl, txt, flags=re.I | re.S)
+                    if "<style" in txt.lower():
+                        def style_repl(m):
+                            s = strip_broken_font_faces(m.group(2), existing_fonts, embedded_whitelist)
+                            s = extract_and_rewrite_families(s, embedded_whitelist, used_slots, family_to_slot, rewrite_map)
+                            return m.group(1) + s + m.group(3)
+                        new_txt = re.sub(r"(<style\b[^>]*>)(.*?)(</style>)", style_repl, txt, flags=re.I | re.S)
+                        if new_txt != txt:
+                            txt = new_txt
+                            changed = True
                     # 处理行内 style="font-family:..."
-                    txt = extract_and_rewrite_families(txt, embedded_whitelist, used_slots, family_to_slot, rewrite_map)
-                    open(full, "w", encoding="utf-8").write(txt)
+                    if "font-family" in txt.lower():
+                        new_txt = extract_and_rewrite_families(txt, embedded_whitelist, used_slots, family_to_slot, rewrite_map)
+                        if new_txt != txt:
+                            txt = new_txt
+                            changed = True
+                    if changed:
+                        open(full, "w", encoding="utf-8").write(txt)
 
-        # 语义角色默认可能用到的槽位
-        for s in ("heiti", "biaosong", "kaiti", "fangsong"):
-            if s in slot_paths:
-                used_slots.add(s)
+        # 按需启用语义角色槽位（仅在书内实际存在引用/图注/脚注时才嵌入，避免无用字体导致体积膨胀）
+        if has_blockquote and "kaiti" in slot_paths:
+            used_slots.add("kaiti")
+        if (has_caption or has_footnote) and "fangsong" in slot_paths:
+            used_slots.add("fangsong")
 
         # 3. 生成补丁 CSS（及 Kindle 模式的子集字体）
         patch_css_opf_rel = "dk_duokan_patch.css"
         patch_css_full = os.path.join(opf_dir_full, patch_css_opf_rel)
         manifest_adds = [("dk_duokan_patch_css", patch_css_opf_rel, "text/css")]
 
-        css_lines = ["/* Duokan Fidelity Patch (Additive Only) */"]
+        css_lines = [
+            "/* Duokan Fidelity Patch (Additive Only) */",
+            '@namespace epub "http://www.idpf.org/2007/ops";',
+        ]
+
+        def format_font_stack(names, fallback_generic="serif"):
+            uniq = []
+            for n in names:
+                if n and n not in uniq:
+                    uniq.append(n)
+            return ", ".join([f'"{n}"' for n in uniq] + [fallback_generic])
 
         if target_mode == "koreader":
             # KOReader 模式：直接指向 Kobo 设备 .adds/koreader/fonts/ 里的真实字体名
             song_f = internal_names.get("songti", "serif")
-            heiti_f = internal_names.get("heiti", song_f)
-            biao_f = internal_names.get("biaosong", song_f)
             kai_f = internal_names.get("kaiti", song_f)
             fang_f = internal_names.get("fangsong", song_f)
             fb_f = internal_names.get("fallbackCJK", song_f)
 
             song_base = re.sub(r"\s+Medium$", "", song_f, flags=re.I)
             kai_base = re.sub(r"\s+Medium$", "", kai_f, flags=re.I)
-            css_lines.append(f'body {{ font-family: "{song_f}", "{song_base}", "{fb_f}", serif; }}')
-            css_lines.append(f'blockquote {{ font-family: "{kai_f}", "{kai_base}", "{song_f}", serif; }}')
-            css_lines.append(f'figcaption, .duokan-image-maintitle, .duokan-image-subtitle {{ font-family: "{fang_f}", "{heiti_f}", serif; font-size: 0.88em; }}')
-            css_lines.append(f'ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"] {{ font-family: "{fang_f}", "{song_f}", serif; font-size: 0.88em; }}')
+            css_lines.append(f'body {{ font-family: {format_font_stack([song_f, song_base, fb_f])}; }}')
+            css_lines.append(f'blockquote {{ font-family: {format_font_stack([kai_f, kai_base, song_f])}; }}')
+            css_lines.append(f'figcaption, .duokan-image-maintitle, .duokan-image-subtitle {{ font-family: {format_font_stack([fang_f, song_f])}; font-size: 0.88em; }}')
+            css_lines.append(f'ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"], p[epub|type="footnote"] {{ font-family: {format_font_stack([fang_f, song_f])}; font-size: 0.88em; }}')
         else:
             # Kindle STK 模式：按本书实际字符精准子集化并嵌入命中的多看字体
             fonts_sub_dir = os.path.join(opf_dir_full, "dk_fonts")
@@ -407,18 +437,23 @@ def build_target(epub_path, out_epub, target_mode, slot_paths, internal_names):
                     rel_p, fmt = slot_embedded_rel[target_slot]
                     css_lines.append(f'@font-face {{ font-family: "{fam}"; src: url("{rel_p}") format("{fmt}"); }}')
 
+            kai_stack = '"DK-SLOT-KAITI", "DK-SLOT-SONGTI", serif' if "kaiti" in slot_embedded_rel else '"DK-SLOT-SONGTI", serif'
+            fang_stack = '"DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif' if "fangsong" in slot_embedded_rel else '"DK-SLOT-SONGTI", serif'
+
             css_lines.append('body { font-family: "DK-SLOT-SONGTI", serif; }')
-            css_lines.append('blockquote { font-family: "DK-SLOT-KAITI", "DK-SLOT-SONGTI", serif; }')
-            css_lines.append('figcaption, .duokan-image-maintitle, .duokan-image-subtitle { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }')
-            css_lines.append('ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"] { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }')
+            css_lines.append(f'blockquote {{ font-family: {kai_stack}; }}')
+            css_lines.append(f'figcaption, .duokan-image-maintitle, .duokan-image-subtitle {{ font-family: {fang_stack}; font-size: 0.88em; }}')
+            css_lines.append(f'ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"], p[epub|type="footnote"] {{ font-family: {fang_stack}; font-size: 0.88em; }}')
 
         # 通用多看图文防拆页、分页、链接与下划线样式修复（不破坏原书精排布局）
         css_lines.append("body { page-break-before: auto; break-before: auto; }")
         css_lines.append("img, svg { max-width: 100%; height: auto; }")
         css_lines.append(".duokan-image-single, figure { page-break-inside: avoid; break-inside: avoid; }")
         css_lines.append("h1, h2, h3, h4 { page-break-after: avoid; break-after: avoid; }")
-        css_lines.append("a[href] { color: inherit; text-decoration: underline !important; text-underline-offset: 2px; }")
+        css_lines.append("a[href] { color: inherit; text-decoration: underline; text-underline-offset: 2px; }")
+        css_lines.append('nav[epub|type="toc"] a[href] { text-decoration: none; }')
         css_lines.append('a.duokan-footnote, a[epub|type="noteref"] { text-decoration: underline !important; vertical-align: super; font-size: 0.78em; line-height: 1; }')
+        css_lines.append('sup a.duokan-footnote, sup a[epub|type="noteref"], .math-super a[epub|type="noteref"] { vertical-align: baseline; font-size: 1em; }')
         css_lines.append("u, ins { text-decoration-thickness: 1px; text-underline-offset: 0.15em; }")
         open(patch_css_full, "w", encoding="utf-8").write("\n".join(css_lines) + "\n")
 

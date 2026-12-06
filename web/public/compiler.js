@@ -58,25 +58,25 @@ export function classifySlot(familyName) {
   if (/^(times|times new roman|georgia|garamond|palatino|cambria|baskerville)$/i.test(n)) {
     return 'western_serif';
   }
-  if (/xihei|细黑|light|code|consolas|courier|mying|英黑|dk-xiheiti|dk-code/i.test(n)) {
+  if (/xihei|细黑|light|code|consolas|courier|mying|英黑|dk-xiheiti|dk-code|^xht$/i.test(n)) {
     return 'xihei';
   }
-  if (/pingfang|苹方|hiragino|heiti|黑体|黑|sans|雅黑|yahei|lanting|兰亭|dk-heiti|^h1$|^h1\s|^ht$/i.test(n)) {
+  if (/pingfang|苹方|hiragino|heiti|黑体|黑|sans|gothic|雅黑|yahei|lanting|兰亭|fzlth|fzltzh|fzhei|sthei|hyqh|qihei|^lth$|dk-heiti|^h1$|^h1\s|^ht$/i.test(n)) {
     return 'heiti';
   }
-  if (/fangsong|仿宋|dk-fangsong|^fs$/i.test(n)) {
+  if (/fangsong|仿宋|fzfs|fzfangsong|stfangsong|stfang|dk-fangsong|^fs$/i.test(n)) {
     return 'fangsong';
   }
-  if (/kaiti|楷体|楷|wenkai|标楷|dk-kaiti|^kt$|^ktpy$/i.test(n)) {
+  if (/kaiti|楷体|楷|wenkai|标楷|fzkai|fzkt|hykt|stkaiti|stkai|mkai|dk-kaiti|^kt$|^ktpy$/i.test(n)) {
     return 'kaiti';
   }
-  if (/yuanti|圆体|幼圆|youyuan|yuan|^yt$/i.test(n)) {
+  if (/yuanti|圆体|幼圆|youyuan|yuan|fzyt|hyyt|fzxy|^fzy\d*|^yt$/i.test(n)) {
     return 'yuanti';
   }
-  if (/biaosong|标宋|shusong|书宋|huali|华隶|dk-xiaobiaosong|^h2$|^h2\s|^h3$|^h3\s/i.test(n)) {
+  if (/biaosong|标宋|xiaobiao|fzxbs|fzbs|stzhongsong|^xbs$|shusong|书宋|huali|华隶|dk-xiaobiaosong|^h2$|^h2\s|^h3$|^h3\s/i.test(n)) {
     return 'biaosong';
   }
-  if (/songti|宋体|宋|song|mincho|明体|明朝|dk-songti|dk-serif|華新|华新|^zw$|^zw-|^st$/i.test(n)) {
+  if (/songti|宋体|宋|song|mincho|明体|明朝|fzsong|stsong|simsun|nsimsun|dk-songti|dk-serif|華新|华新|^zw$|^zw-|^st$/i.test(n)) {
     return 'songti';
   }
   return 'songti';
@@ -263,11 +263,14 @@ export async function buildEpubTarget(epubBuffer, targetMode, manifest, onLog = 
   const familyToSlot = new Map();
   const allChars = new Set([...BASE_CHARS]);
   let hasCjk = false;
+  let hasBlockquote = false;
+  let hasCaption = false;
+  let hasFootnote = false;
 
   const rewriteMap = targetMode === 'koreader' ? internalNames : null;
   const updatedTexts = new Map();
 
-  // 2. 第一遍：清洗 CSS 失效 @font-face，识别内嵌白名单与外部字体，收集字符
+  // 2. 第一遍：清洗 CSS 失效 @font-face，识别内嵌白名单与外部字体，收集字符与语义标签
   for (const rel of fileNames) {
     const low = rel.toLowerCase();
     if (low.endsWith('.css')) {
@@ -281,25 +284,37 @@ export async function buildEpubTarget(epubBuffer, targetMode, manifest, onLog = 
       if (/[\u4e00-\u9fff]/.test(plain)) {
         hasCjk = true;
       }
+      if (!hasBlockquote && /<blockquote\b/i.test(txt)) {
+        hasBlockquote = true;
+      }
+      if (!hasCaption && /<figcaption\b|duokan-image-(?:main|sub)title/i.test(txt)) {
+        hasCaption = true;
+      }
+      if (!hasFootnote && /epub:type\s*=\s*["'](?:footnote|rearnote|endnote)["']|duokan-footnote-content|class\s*=\s*["'][^"']*(?:fnote|zhusi|zhushi)[^"']*["']/i.test(txt)) {
+        hasFootnote = true;
+      }
       if (targetMode === 'kindle') {
         for (const ch of plain) {
           allChars.add(ch);
         }
       }
-      txt = txt.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, open, body, close) => {
-        let s = stripBrokenFontFaces(body, existingFonts, embeddedWhitelist);
-        s = extractAndRewriteFamilies(s, embeddedWhitelist, usedSlots, familyToSlot, rewriteMap);
-        return open + s + close;
-      });
-      txt = extractAndRewriteFamilies(txt, embeddedWhitelist, usedSlots, familyToSlot, rewriteMap);
+      if (/<style\b/i.test(txt)) {
+        txt = txt.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, open, body, close) => {
+          let s = stripBrokenFontFaces(body, existingFonts, embeddedWhitelist);
+          s = extractAndRewriteFamilies(s, embeddedWhitelist, usedSlots, familyToSlot, rewriteMap);
+          return open + s + close;
+        });
+      }
+      if (/font-family/i.test(txt)) {
+        txt = extractAndRewriteFamilies(txt, embeddedWhitelist, usedSlots, familyToSlot, rewriteMap);
+      }
       updatedTexts.set(rel, txt);
     }
   }
 
-  // 语义角色默认启用槽位
-  for (const s of ['heiti', 'biaosong', 'kaiti', 'fangsong']) {
-    if (manifest.slots[s]) usedSlots.add(s);
-  }
+  // 按需启用语义角色槽位（仅在书内实际存在引用/图注/脚注时才嵌入，避免无用字体导致体积膨胀）
+  if (hasBlockquote && manifest.slots.kaiti) usedSlots.add('kaiti');
+  if ((hasCaption || hasFootnote) && manifest.slots.fangsong) usedSlots.add('fangsong');
 
   // 3. 生成补丁 CSS（及 Kindle 模式子集化字体）
   const patchCssOpfRel = 'dk_duokan_patch.css';
@@ -307,25 +322,35 @@ export async function buildEpubTarget(epubBuffer, targetMode, manifest, onLog = 
   const manifestAdds = [['dk_duokan_patch_css', patchCssOpfRel, 'text/css']];
   const addedBinaries = new Map();
 
-  const cssLines = ['/* Duokan Fidelity Patch (Additive Only) */'];
+  const cssLines = [
+    '/* Duokan Fidelity Patch (Additive Only) */',
+    '@namespace epub "http://www.idpf.org/2007/ops";'
+  ];
   let subsetTotalKB = 0;
+
+  const formatFontStack = (names, fallbackGeneric = 'serif') => {
+    const uniq = [];
+    for (const n of names) {
+      if (n && !uniq.includes(n)) uniq.push(n);
+    }
+    return [...uniq.map(n => `"${n}"`), fallbackGeneric].join(', ');
+  };
 
   if (targetMode === 'koreader') {
     const songF = internalNames.songti || 'serif';
-    const heitiF = internalNames.heiti || songF;
     const kaiF = internalNames.kaiti || songF;
     const fangF = internalNames.fangsong || songF;
     const fbF = internalNames.fallbackCJK || songF;
     const songBase = songF.replace(/\s+Medium$/i, '');
     const kaiBase = kaiF.replace(/\s+Medium$/i, '');
 
-    cssLines.push(`body { font-family: "${songF}", "${songBase}", "${fbF}", serif; }`);
-    cssLines.push(`blockquote { font-family: "${kaiF}", "${kaiBase}", "${songF}", serif; }`);
-    cssLines.push(`figcaption, .duokan-image-maintitle, .duokan-image-subtitle { font-family: "${fangF}", "${heitiF}", serif; font-size: 0.88em; }`);
-    cssLines.push(`ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"] { font-family: "${fangF}", "${songF}", serif; font-size: 0.88em; }`);
+    cssLines.push(`body { font-family: ${formatFontStack([songF, songBase, fbF])}; }`);
+    cssLines.push(`blockquote { font-family: ${formatFontStack([kaiF, kaiBase, songF])}; }`);
+    cssLines.push(`figcaption, .duokan-image-maintitle, .duokan-image-subtitle { font-family: ${formatFontStack([fangF, songF])}; font-size: 0.88em; }`);
+    cssLines.push(`ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"], p[epub|type="footnote"] { font-family: ${formatFontStack([fangF, songF])}; font-size: 0.88em; }`);
   } else {
     const charsStr = [...allChars].join('');
-    onLog(`  [字符统计] 全书去重字符 ${allChars.size} 个，开始 WASM 精准子集化...`);
+    onLog(`  [字符统计] 全书去重字符 ${allChars.size} 个，按需启用 ${usedSlots.size} 个字体槽位，开始 WASM 精准子集化...`);
     const slotEmbeddedRel = new Map();
 
     for (const slot of [...usedSlots].sort()) {
@@ -368,10 +393,13 @@ export async function buildEpubTarget(epubBuffer, targetMode, manifest, onLog = 
       }
     }
 
+    const kaiStack = slotEmbeddedRel.has('kaiti') ? '"DK-SLOT-KAITI", "DK-SLOT-SONGTI", serif' : '"DK-SLOT-SONGTI", serif';
+    const fangStack = slotEmbeddedRel.has('fangsong') ? '"DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif' : '"DK-SLOT-SONGTI", serif';
+
     cssLines.push('body { font-family: "DK-SLOT-SONGTI", serif; }');
-    cssLines.push('blockquote { font-family: "DK-SLOT-KAITI", "DK-SLOT-SONGTI", serif; }');
-    cssLines.push('figcaption, .duokan-image-maintitle, .duokan-image-subtitle { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }');
-    cssLines.push('ol.duokan-footnote-content, aside[epub|type="footnote"] { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }');
+    cssLines.push(`blockquote { font-family: ${kaiStack}; }`);
+    cssLines.push(`figcaption, .duokan-image-maintitle, .duokan-image-subtitle { font-family: ${fangStack}; font-size: 0.88em; }`);
+    cssLines.push(`ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"], p[epub|type="footnote"] { font-family: ${fangStack}; font-size: 0.88em; }`);
   }
 
   // 通用多看图文防拆页、分页、链接与下划线样式修复（不破坏原书精排布局）
@@ -379,8 +407,10 @@ export async function buildEpubTarget(epubBuffer, targetMode, manifest, onLog = 
   cssLines.push('img, svg { max-width: 100%; height: auto; }');
   cssLines.push('.duokan-image-single, figure { page-break-inside: avoid; break-inside: avoid; }');
   cssLines.push('h1, h2, h3, h4 { page-break-after: avoid; break-after: avoid; }');
-  cssLines.push('a[href] { color: inherit; text-decoration: underline !important; text-underline-offset: 2px; }');
+  cssLines.push('a[href] { color: inherit; text-decoration: underline; text-underline-offset: 2px; }');
+  cssLines.push('nav[epub|type="toc"] a[href] { text-decoration: none; }');
   cssLines.push('a.duokan-footnote, a[epub|type="noteref"] { text-decoration: underline !important; vertical-align: super; font-size: 0.78em; line-height: 1; }');
+  cssLines.push('sup a.duokan-footnote, sup a[epub|type="noteref"], .math-super a[epub|type="noteref"] { vertical-align: baseline; font-size: 1em; }');
   cssLines.push('u, ins { text-decoration-thickness: 1px; text-underline-offset: 0.15em; }');
   updatedTexts.set(patchCssFullRel, cssLines.join('\n') + '\n');
 

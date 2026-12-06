@@ -202,11 +202,13 @@ ${ncxPoints}
   manifestItems.push('    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>');
 
   // 6. content.opf
-  const title = metadata.title || 'Untitled';
-  const author = Array.isArray(metadata.author)
-    ? metadata.author.filter(Boolean).join(', ')
-    : (metadata.author || '');
-  const lang = metadata.language || 'zh-CN';
+  const title = String(metadata.title || '').trim() || 'Untitled';
+  const author = (Array.isArray(metadata.author)
+    ? metadata.author.map(x => String(x || '').trim()).filter(Boolean).join(', ')
+    : String(metadata.author || '').trim());
+  const publisher = String(metadata.publisher || '').trim();
+  const description = String(metadata.description || '').trim();
+  const lang = String(metadata.language || '').trim() || 'zh-CN';
   const modified = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 
   const opf = `<?xml version="1.0" encoding="utf-8"?>
@@ -216,8 +218,8 @@ ${ncxPoints}
     <dc:title>${escapeXml(title)}</dc:title>
     ${author ? `<dc:creator>${escapeXml(author)}</dc:creator>` : ''}
     <dc:language>${escapeXml(lang)}</dc:language>
-    ${metadata.publisher ? `<dc:publisher>${escapeXml(metadata.publisher)}</dc:publisher>` : ''}
-    ${metadata.description ? `<dc:description>${escapeXml(metadata.description)}</dc:description>` : ''}
+    ${publisher ? `<dc:publisher>${escapeXml(publisher)}</dc:publisher>` : ''}
+    ${description ? `<dc:description>${escapeXml(description)}</dc:description>` : ''}
     <meta property="dcterms:modified">${modified}</meta>
 ${coverMeta}
   </metadata>
@@ -275,7 +277,19 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
         const resp = await fetch(blobUrl);
         if (!resp.ok) return null;
         if (kind === 'css') {
-          const cssText = await resp.text();
+          let cssText = await resp.text();
+          // 提取并替换 CSS 内嵌的 blob: 资源（如 background-image: url(blob:...)）
+          const cssBlobs = [...new Set([...cssText.matchAll(/blob:[^\s"'<>)]+/g)].map(m => m[0]))];
+          for (const bUrl of cssBlobs) {
+            const imgHref = await captureBlob(bUrl, 'image');
+            if (imgHref) {
+              cssText = cssText.split(bUrl).join(`../${imgHref}`);
+            } else {
+              // 若拉取失败则清除失效 blob 引用，避免残留在 EPUB 中
+              const escBlob = bUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              cssText = cssText.replace(new RegExp(`url\\(\\s*["']?${escBlob}["']?\\s*\\)`, 'gi'), 'none');
+            }
+          }
           cssCounter++;
           const id = `style_${cssCounter}`;
           const href = `Styles/${id}.css`;
@@ -370,8 +384,9 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
 
     const chapterByHref = new Map(rawChapters.map(c => [c.href, c]));
 
-    // 预处理：先补全老式 <a name> / filepos，再为每章建立 id 集合与 aid -> 已有 id 映射
+    // 预处理：先补全老式 <a name> / filepos，再为每章建立 id 集合、全书 id 索引与 aid -> 已有 id 映射
     const chIdSets = new Map();
+    const globalIdToHrefs = new Map(); // id -> Set(chHref)
     const chAidExistingId = new Map();
     for (const ch of rawChapters) {
       ch.innerHtml = ch.innerHtml.replace(
@@ -386,6 +401,8 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
       const idSet = new Set();
       for (const m of ch.innerHtml.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)) {
         idSet.add(m[1]);
+        if (!globalIdToHrefs.has(m[1])) globalIdToHrefs.set(m[1], new Set());
+        globalIdToHrefs.get(m[1]).add(ch.href);
       }
       chIdSets.set(ch.href, idSet);
 
@@ -405,11 +422,16 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
     // 辅助：将 selector（#id 或 [aid="xxx"]）落位到目标章节的具体 id（不直接改写 innerHtml）
     function ensureAnchorInChapter(targetHref, selector) {
       if (!selector) return '';
+      const targetIds = chIdSets.get(targetHref);
       const idMatch = selector.match(/^#([A-Za-z0-9_.:-]+)$/);
-      if (idMatch) return idMatch[1];
+      if (idMatch) {
+        return targetIds && targetIds.has(idMatch[1]) ? idMatch[1] : '';
+      }
 
       const attrIdMatch = selector.match(/^\[id=["']?([A-Za-z0-9_.:-]+)["']?\]$/i);
-      if (attrIdMatch) return attrIdMatch[1];
+      if (attrIdMatch) {
+        return targetIds && targetIds.has(attrIdMatch[1]) ? attrIdMatch[1] : '';
+      }
 
       const aidMatch = selector.match(/^\[aid=["']?([A-Za-z0-9_.:-]+)["']?\]$/i);
       if (aidMatch) {
@@ -425,49 +447,74 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
           pendingAidInjections.set(targetHref, new Map());
         }
         pendingAidInjections.get(targetHref).set(aidVal, newId);
-        chIdSets.get(targetHref)?.add(newId);
+        targetIds?.add(newId);
         return newId;
       }
       return '';
     }
 
-    // 辅助：对同章成对脚注 ID 做精准配对（绕过中文 KF8 resolveHref 多字节偏移错位/越界问题）
-    function findPairedFootnoteTarget(selfId, idSet) {
+    // 辅助：对同章及跨章成对脚注 ID 做精准配对（绕过中文 KF8 resolveHref 多字节偏移错位/越界问题）
+    function findPairedFootnoteTarget(selfId, currentHref, idSet, preferredHref = '') {
       if (!selfId || !idSet) return null;
+
+      function pickCandidate(cands, isForward) {
+        // 1. 优先同章命中
+        for (const c of cands) {
+          if (c !== selfId && idSet.has(c)) {
+            return { targetHref: currentHref, targetId: c, isForward };
+          }
+        }
+        // 2. 跨章尾注命中（优先落在 preferredHref，其次全书唯一命中）
+        for (const c of cands) {
+          if (c === selfId) continue;
+          const hrefs = globalIdToHrefs.get(c);
+          if (!hrefs || hrefs.size === 0) continue;
+          if (preferredHref && hrefs.has(preferredHref)) {
+            return { targetHref: preferredHref, targetId: c, isForward };
+          }
+          if (hrefs.size === 1) {
+            return { targetHref: [...hrefs][0], targetId: c, isForward };
+          }
+        }
+        return null;
+      }
+
       // 1. 回跳链接：note1n / note1_back / fn1n -> note1 / fnref1
       let m = selfId.match(/^(note|fn|footnote|endnote|zhushi|zhu)[_-]?(\d+)(?:n|_n|_back|back|b)$/i);
       if (m) {
         const [, p, n] = m;
-        const cands = [
+        return pickCandidate([
           `${p}${n}`, `${p}_${n}`, `${p}-${n}`,
-          `fnref${n}`, `fnref_${n}`, `noteref${n}`, `ref${n}`
-        ];
-        for (const c of cands) {
-          if (c !== selfId && idSet.has(c)) return { targetId: c, isForward: false };
-        }
+          `fnref${n}`, `fnref_${n}`, `noteref${n}`, `ref${n}`, `z${n}`
+        ], false);
       }
-      // 2. 正文脚注引用：note1 / fnref1 / ref1 -> note1n / fn1 / footnote1
-      m = selfId.match(/^(fnref|noteref|ref|cite)[_-]?(\d+)$/i);
+      // 1b. 常见中文尾注回跳：bz1 / fnote1 -> z1 / note1 / fnref1
+      m = selfId.match(/^(bz|fnote)[_-]?(\d+)$/i);
       if (m) {
         const n = m[2];
-        const cands = [
-          `fn${n}`, `fn_${n}`, `fn-${n}`,
-          `footnote${n}`, `footnote_${n}`,
-          `note${n}n`, `note${n}`, `note_${n}`
-        ];
-        for (const c of cands) {
-          if (c !== selfId && idSet.has(c)) return { targetId: c, isForward: true };
-        }
+        return pickCandidate([
+          `z${n}`, `z_${n}`, `z-${n}`,
+          `note${n}`, `fnref${n}`, `noteref${n}`, `ref${n}`
+        ], false);
       }
+
+      // 2. 正文脚注引用：z1 / fnref1 / noteref1 / ref1 / cite1 -> bz1 / fn1 / footnote1 / note1n
+      m = selfId.match(/^(z|fnref|noteref|ref|cite)[_-]?(\d+)$/i);
+      if (m) {
+        const [, p, n] = m;
+        const cands = p.toLowerCase() === 'z'
+          ? [`bz${n}`, `bz_${n}`, `bz-${n}`, `zhushi${n}`, `zhu${n}`, `note${n}n`, `fn${n}`, `footnote${n}`]
+          : [`fn${n}`, `fn_${n}`, `fn-${n}`, `footnote${n}`, `footnote_${n}`, `note${n}n`, `note${n}`, `note_${n}`, `bz${n}`];
+        return pickCandidate(cands, true);
+      }
+
+      // 3. 正文脚注引用：note1 / fn1 / footnote1 / endnote1 / zhushi1 -> note1n / fnote1
       m = selfId.match(/^(note|fn|footnote|endnote|zhushi|zhu)[_-]?(\d+)$/i);
       if (m) {
         const [, p, n] = m;
-        const cands = [
-          `${p}${n}n`, `${p}${n}_n`, `${p}${n}_back`, `${p}_${n}n`, `fnote${n}`
-        ];
-        for (const c of cands) {
-          if (c !== selfId && idSet.has(c)) return { targetId: c, isForward: true };
-        }
+        return pickCandidate([
+          `${p}${n}n`, `${p}${n}_n`, `${p}${n}_back`, `${p}_${n}n`, `fnote${n}`, `bz${n}`
+        ], true);
       }
       return null;
     }
@@ -494,61 +541,91 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
 
     for (const ch of rawChapters) {
       const idSet = chIdSets.get(ch.href);
+      const isTocChapter = /^(?:目\s*录|contents|table\s+of\s+contents)$/i.test(ch.title || '') ||
+        /(?:sgc-toc-level|toc-level|calibre_toc|class\s*=\s*["'][^"']*\btoc\b)/i.test(ch.innerHtml) ||
+        (ch.innerHtml.match(/sigil_toc_id_/gi) || []).length >= 3;
 
       ch.innerHtml = ch.innerHtml.replace(
         /(<a\b[^>]*\bhref\s*=\s*)(["'])([^"']+)\2([^>]*>)([\s\S]*?)(<\/a>)/gi,
-        (full, pre, q, rawHref, post, inner, closeTag) => {
+        (full, pre, q, rawHref, post, inner, closeTag, offset, fullStr) => {
           const href = rawHref.trim();
           const attrs = pre + post;
           const selfIdMatch = attrs.match(/\bid\s*=\s*["']([^"']+)["']/i);
           const selfId = selfIdMatch ? selfIdMatch[1] : '';
+          const selfAidMatch = attrs.match(/\baid\s*=\s*["']([^"']+)["']/i);
+          const selfAid = selfAidMatch ? selfAidMatch[1] : '';
           const plainInner = inner.replace(/<[^>]+>/g, '').trim();
-          const isFnLike = /^(\[\d+\]|\(\d+\)|（\d+）|[①-⑳⑴-⒇]|注\d*|\*\d*|\d{1,3})$/.test(plainInner) || /<sup\b/i.test(inner);
+
+          const buildBrokenSpan = () => {
+            const extra = (selfId ? ` id="${selfId}"` : '') + (selfAid ? ` aid="${selfAid}"` : '');
+            return `<span${extra} class="dk-broken-link">${inner}</span>`;
+          };
+
+          // 检查上下文：是否被 <sup> / math-super 包裹，或位于注脚/目录容器内部
+          const ctxBefore = fullStr.slice(Math.max(0, offset - 220), offset);
+          const isSupContext = /<(?:sup|span\b[^>]*class\s*=\s*["'][^"']*super[^"']*["'])[^>]*>\s*$/i.test(ctxBefore) ||
+            /<sup\b/i.test(inner);
+          const lastBlockOpen = ctxBefore.match(/<(?:div|p|li|aside)\b[^>]*>(?![\s\S]*<\/(?:div|p|li|aside)>)/i);
+          const isInFootnoteContainer = Boolean(
+            lastBlockOpen &&
+            /(?:class\s*=\s*["'][^"']*(?:fnote|footnote|endnote|zhusi|zhushi|note-item|duokan-footnote|notecontent|fncontent)[^"']*["']|epub:type\s*=\s*["'](?:footnote|rearnote|endnote)["']|<aside\b)/i.test(lastBlockOpen[0])
+          );
+          const isInTocContainer = Boolean(
+            lastBlockOpen &&
+            /class\s*=\s*["'][^"']*(?:sgc-toc|toc-level|toc-item|calibre_toc|\btoc\b)[^"']*["']/i.test(lastBlockOpen[0])
+          );
+
+          const hasBracketedFnMark = /^(\[\d+\]|\(\d+\)|（\d+）|[①-⑳⑴-⒇]|注\d*|\*\d*)$/.test(plainInner);
+          // 裸数字（如 1、2、17）只有在 <sup>/.math-super 上下文或成对脚注中才视为 noteref，避免误伤目录页
+          const isFnLike = hasBracketedFnMark || isSupContext;
 
           let finalHref = href;
           let targetHref = ch.href;
           let targetAnchor = '';
           let paired = null;
 
-          // 优先检查同章成对脚注 ID（精准纠偏中文 KF8 字节偏移错位与越界）
+          // 先看原始 kindle/filepos 目标章节，辅助跨章尾注精准定位
+          let prelimResolved = null;
+          if (/^(kindle:|filepos:)/i.test(href)) {
+            prelimResolved = resolveKindleUri(href);
+          }
+
+          // 优先检查同章/跨章成对脚注 ID（精准纠偏中文 KF8 字节偏移错位与越界）
           if (selfId && (/^(kindle:|filepos:)/i.test(href) || href === '#')) {
-            paired = findPairedFootnoteTarget(selfId, idSet);
+            paired = findPairedFootnoteTarget(selfId, ch.href, idSet, prelimResolved?.targetHref || '');
           }
 
           if (paired) {
             resolvedLinkCount++;
-            targetHref = ch.href;
+            targetHref = paired.targetHref;
             targetAnchor = paired.targetId;
-            finalHref = `#${paired.targetId}`;
+            const relFile = targetHref === ch.href ? '' : targetHref.replace(/^Text\//, '');
+            finalHref = `${relFile}#${targetAnchor}`;
           } else if (/^(kindle:|filepos:)/i.test(href)) {
-            const resolved = resolveKindleUri(href);
-            if (resolved && (resolved.anchorId || resolved.targetHref !== ch.href)) {
+            if (prelimResolved && (prelimResolved.anchorId || prelimResolved.targetHref !== ch.href)) {
               resolvedLinkCount++;
-              targetHref = resolved.targetHref;
-              targetAnchor = resolved.anchorId;
+              targetHref = prelimResolved.targetHref;
+              targetAnchor = prelimResolved.anchorId;
               const relFile = targetHref === ch.href ? '' : targetHref.replace(/^Text\//, '');
               finalHref = targetAnchor ? `${relFile}#${targetAnchor}` : relFile;
             } else {
-              // 解析失败或仅落回本页无锚点时，剥离无效链接避免产生死 "#" 或 KOReader 报错
-              return selfId
-                ? `<span id="${selfId}" class="dk-broken-link">${inner}</span>`
-                : `<span class="dk-broken-link">${inner}</span>`;
+              // 解析失败或仅落回本页无锚点时，剥离无效链接（同时保留 id/aid 防止指向它的回跳断链）
+              return buildBrokenSpan();
             }
           } else if (href === '#') {
-            return selfId
-              ? `<span id="${selfId}" class="dk-broken-link">${inner}</span>`
-              : `<span class="dk-broken-link">${inner}</span>`;
+            return buildBrokenSpan();
           } else if (href.startsWith('#') && href.length > 1) {
             targetAnchor = href.slice(1);
           }
 
-          // 智能识别脚注正向引用，补全 epub:type="noteref" 并记录脚注容器
-          const isBackLink = paired
+          // 排除目录目标与回跳链接，防止正文段落或目录链接被误标为 noteref / footnote
+          const isTocTarget = isTocChapter || isInTocContainer || /^(?:sigil_toc_id|toc|chapter|ch|part|section|title)[_-]?/i.test(targetAnchor);
+          const isBackLink = isInFootnoteContainer || (paired
             ? !paired.isForward
-            : /\bid\s*=\s*["'][^"']*(?:n|_back|fn|note\d+n)["']/i.test(attrs);
+            : /\bid\s*=\s*["'](?:(?:bz|fnote|footnote|endnote|zhushi)[_-]?\d+|[^"']*(?:n|_back|back|fn\d+n|note\d+n))["']/i.test(attrs));
           const shouldMarkNoteref = paired
             ? paired.isForward
-            : (isFnLike && !isBackLink && Boolean(targetAnchor));
+            : (isFnLike && !isBackLink && !isTocTarget && Boolean(targetAnchor));
           if (shouldMarkNoteref && targetAnchor && !/epub:type/i.test(attrs)) {
             post = ' epub:type="noteref"' + post;
             if (!footnoteTargets.has(targetHref)) footnoteTargets.set(targetHref, new Set());
@@ -583,22 +660,23 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
     }
     walkToc(rawToc);
 
-    // 批量注入所有待落位的 [aid="..."] -> id="dk_aid_..."（不会与任何 replace 冲突覆盖）
+    // 批量注入所有待落位的 [aid="..."] -> id="dk_aid_..."（每章单次线性扫描，O(L) 高性能且兼容自闭合标签）
     for (const [tHref, aidToId] of pendingAidInjections.entries()) {
       const targetCh = chapterByHref.get(tHref);
-      if (!targetCh) continue;
-      for (const [aidVal, newId] of aidToId.entries()) {
-        const escapedAid = aidVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const tagRe = new RegExp(`(<[a-z][a-z0-9]*\\b[^>]*\\baid\\s*=\\s*["']${escapedAid}["'][^>]*)(>)`, 'i');
-        targetCh.innerHtml = targetCh.innerHtml.replace(tagRe, (m, openTag, gt) => {
-          if (/\bid\s*=/i.test(openTag)) return m;
-          return `${openTag} id="${newId}"${gt}`;
-        });
-      }
+      if (!targetCh || aidToId.size === 0) continue;
+      targetCh.innerHtml = targetCh.innerHtml.replace(
+        /(<[a-z][a-z0-9]*\b[^>]*\baid\s*=\s*["']([^"']+)["'][^>]*?)(\s*\/?>)/gi,
+        (m, openTag, aidVal, closeGt) => {
+          const newId = aidToId.get(aidVal);
+          if (!newId || /\bid\s*=/i.test(openTag)) return m;
+          return `${openTag} id="${newId}"${closeGt}`;
+        }
+      );
     }
 
     // 第三遍：把脚注目标 id 提升到外层完整段落/容器（<div class="fnote"> / <p> / <li>）并标 epub:type="footnote"
     // 解决 Kindle 弹窗只抓到 <a id="note1n">[1]</a> 导致「标注无正文」的问题！
+    const renamedIdsByHref = new Map(); // targetHref -> Map(oldId -> newId)
     for (const [tHref, idSet] of footnoteTargets.entries()) {
       const targetCh = chapterByHref.get(tHref);
       if (!targetCh) continue;
@@ -609,7 +687,9 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
           const oldIdM = res.match(/\bid\s*=\s*["']([^"']+)["']/i);
           if (oldIdM) {
             if (oldIdM[1] !== fid) {
-              // 如果外层容器原本有 dk_aid_xxx，替换为语义脚注 id（并稍后不产生双 id）
+              // 记录被覆盖的旧 id（如 dk_aid_xxx），稍后统一重写全书引用避免断链
+              if (!renamedIdsByHref.has(tHref)) renamedIdsByHref.set(tHref, new Map());
+              renamedIdsByHref.get(tHref).set(oldIdM[1], fid);
               res = res.replace(/\bid\s*=\s*["'][^"']+["']/i, `id="${fid}"`);
             }
           } else {
@@ -622,8 +702,9 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
         };
 
         // 情形 1：<div class="fnote"...><p...><a id="note1n"...>[1]</a> 正文...</p></div>
+        // 严格禁止跨越 </div> 或嵌套 <div，防止短注脚被下一条覆盖！
         const fnoteDivRe = new RegExp(
-          `(<div\\b[^>]*class\\s*=\\s*["'][^"']*fnote[^"']*["'][^>]*)(>)([\\s\\S]{0,160}?<a\\b[^>]*)\\bid\\s*=\\s*["']${esc}["']`,
+          `(<div\\b[^>]*class\\s*=\\s*["'][^"']*fnote[^"']*["'][^>]*)(>)((?:(?!<\\/?div\\b)[\\s\\S]){0,200}?<a\\b[^>]*)\\bid\\s*=\\s*["']${esc}["']`,
           'i'
         );
         if (fnoteDivRe.test(targetCh.innerHtml)) {
@@ -651,6 +732,82 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
           'i'
         );
         targetCh.innerHtml = targetCh.innerHtml.replace(selfRe, '$1 epub:type="footnote"$2');
+      }
+    }
+
+    // 若提升脚注 id 时替换了外层容器原有的 dk_aid_*，同步重写全书 href 与目录引用防止断链
+    if (renamedIdsByHref.size > 0) {
+      for (const ch of rawChapters) {
+        ch.innerHtml = ch.innerHtml.replace(
+          /(\bhref\s*=\s*)(["'])([^"'#]*)#([^"']+)\2/gi,
+          (full, pre, q, filePart, frag) => {
+            const targetHref = filePart ? `Text/${filePart.replace(/^Text\//, '')}` : ch.href;
+            const remap = renamedIdsByHref.get(targetHref);
+            if (remap && remap.has(frag)) {
+              return `${pre}${q}${filePart}#${remap.get(frag)}${q}`;
+            }
+            return full;
+          }
+        );
+      }
+      for (const item of toc) {
+        const hashIdx = item.href.indexOf('#');
+        if (hashIdx > 0) {
+          const targetHref = item.href.slice(0, hashIdx);
+          const frag = item.href.slice(hashIdx + 1);
+          const remap = renamedIdsByHref.get(targetHref);
+          if (remap && remap.has(frag)) {
+            item.href = `${targetHref}#${remap.get(frag)}`;
+          }
+        }
+      }
+    }
+
+    // 终极断链自愈校验：重扫全书实际落位的 id 集合，清理所有指向不存在文件或死锚点的 href / toc
+    const finalIdsByHref = new Map();
+    for (const ch of rawChapters) {
+      const ids = new Set();
+      for (const m of ch.innerHtml.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)) {
+        ids.add(m[1]);
+      }
+      finalIdsByHref.set(ch.href, ids);
+    }
+    for (const ch of rawChapters) {
+      ch.innerHtml = ch.innerHtml.replace(
+        /(<a\b[^>]*\bhref\s*=\s*)(["'])([^"']+)\2([^>]*>)([\s\S]*?)(<\/a>)/gi,
+        (full, pre, q, rawHref, post, inner, closeTag) => {
+          const href = rawHref.trim();
+          if (/^(?:https?:|mailto:|javascript:|data:)/i.test(href)) return full;
+          const hashIdx = href.indexOf('#');
+          const filePart = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
+          const frag = hashIdx >= 0 ? href.slice(hashIdx + 1) : '';
+          const targetHref = filePart ? `Text/${filePart.replace(/^\.?\//, '').replace(/^Text\//, '')}` : ch.href;
+
+          if (!finalIdsByHref.has(targetHref)) {
+            const selfId = (pre + post).match(/\bid\s*=\s*["']([^"']+)["']/i)?.[1] || '';
+            return selfId ? `<span id="${selfId}" class="dk-broken-link">${inner}</span>` : `<span class="dk-broken-link">${inner}</span>`;
+          }
+          if (frag && !finalIdsByHref.get(targetHref).has(frag)) {
+            if (filePart && targetHref !== ch.href) {
+              // 跨章链接若锚点缺失，降级跳至目标章节页首（并去除误标 noteref）
+              const cleanPost = post.replace(/\s*epub:type\s*=\s*["']noteref["']/gi, '');
+              return `${pre}${q}${filePart}${q}${cleanPost}${inner}${closeTag}`;
+            }
+            const selfId = (pre + post).match(/\bid\s*=\s*["']([^"']+)["']/i)?.[1] || '';
+            return selfId ? `<span id="${selfId}" class="dk-broken-link">${inner}</span>` : `<span class="dk-broken-link">${inner}</span>`;
+          }
+          return full;
+        }
+      );
+    }
+    for (const item of toc) {
+      const hashIdx = item.href.indexOf('#');
+      if (hashIdx > 0) {
+        const targetHref = item.href.slice(0, hashIdx);
+        const frag = item.href.slice(hashIdx + 1);
+        if (!finalIdsByHref.get(targetHref)?.has(frag)) {
+          item.href = targetHref;
+        }
       }
     }
 
