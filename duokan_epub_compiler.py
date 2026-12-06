@@ -136,13 +136,15 @@ def extract_and_rewrite_families(css_text, embedded_whitelist, used_slots, famil
     def repl(match):
         prefix = match.group(1)
         raw_val = match.group(2)
-        items = [x.strip() for x in raw_val.split(",")]
+        has_important = bool(re.search(r"!\s*important\s*$", raw_val, flags=re.I))
+        val_clean = re.sub(r"!\s*important\s*$", "", raw_val, flags=re.I).strip()
+        items = [x.strip() for x in val_clean.split(",")]
         new_items = []
         for it in items:
             clean = it.strip().strip('"').strip("'").strip()
             if not clean:
                 continue
-            if clean.lower() in GENERIC_FAMILIES or clean in embedded_whitelist:
+            if clean.lower() in GENERIC_FAMILIES or clean.lower() == "none" or clean in embedded_whitelist:
                 new_items.append(it)
                 continue
             slot = classify_slot(clean)
@@ -164,7 +166,8 @@ def extract_and_rewrite_families(css_text, embedded_whitelist, used_slots, famil
                     new_items.append(it)
                 else:
                     new_items.append(it)
-        return prefix + ", ".join(new_items)
+        suffix = " !important" if has_important else ""
+        return prefix + ", ".join(new_items) + suffix
 
     return re.sub(r"(font-family\s*:\s*)([^;}{]+)", repl, css_text, flags=re.I)
 
@@ -193,6 +196,22 @@ def upgrade_duokan_xhtml(html_text, patch_css_rel):
     html_text = re.sub(
         r'(<li\b[^>]*class\s*=\s*["\'][^"\']*duokan-footnote-item[^"\']*["\'](?![^>]*epub:type)[^>]*)(>)',
         r'\1 epub:type="footnote"\2',
+        html_text,
+        flags=re.I,
+    )
+
+    # 3b. 兼容 AZW3/常见精排 <div class="fnote"><p><a id="note1n">[1]</a> 正文...</p></div>，提升 id 防 Kindle 弹窗无正文
+    def _promote_fnote(m):
+        div_open, gt, mid, fid = m.group(1), m.group(2), m.group(3), m.group(4)
+        if not re.search(r'\bid\s*=', div_open, flags=re.I):
+            div_open += f' id="{fid}"'
+        if 'epub:type' not in div_open.lower():
+            div_open += ' epub:type="footnote"'
+        return f"{div_open}{gt}{mid}"
+
+    html_text = re.sub(
+        r'(<div\b[^>]*class\s*=\s*["\'][^"\']*fnote[^"\']*["\'][^>]*)(>)([\s\S]{0,160}?<a\b[^>]*)\bid\s*=\s*["\']([^"\']+)["\']',
+        _promote_fnote,
         html_text,
         flags=re.I,
     )
@@ -342,10 +361,12 @@ def build_target(epub_path, out_epub, target_mode, slot_paths, internal_names):
             fang_f = internal_names.get("fangsong", song_f)
             fb_f = internal_names.get("fallbackCJK", song_f)
 
-            css_lines.append(f'body {{ font-family: "{song_f}", "{fb_f}", serif; }}')
-            css_lines.append(f'blockquote {{ font-family: "{kai_f}", "{song_f}", serif; }}')
+            song_base = re.sub(r"\s+Medium$", "", song_f, flags=re.I)
+            kai_base = re.sub(r"\s+Medium$", "", kai_f, flags=re.I)
+            css_lines.append(f'body {{ font-family: "{song_f}", "{song_base}", "{fb_f}", serif; }}')
+            css_lines.append(f'blockquote {{ font-family: "{kai_f}", "{kai_base}", "{song_f}", serif; }}')
             css_lines.append(f'figcaption, .duokan-image-maintitle, .duokan-image-subtitle {{ font-family: "{fang_f}", "{heiti_f}", serif; font-size: 0.88em; }}')
-            css_lines.append(f'ol.duokan-footnote-content, aside[epub|type="footnote"] {{ font-family: "{fang_f}", "{song_f}", serif; font-size: 0.88em; }}')
+            css_lines.append(f'ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"] {{ font-family: "{fang_f}", "{song_f}", serif; font-size: 0.88em; }}')
         else:
             # Kindle STK 模式：按本书实际字符精准子集化并嵌入命中的多看字体
             fonts_sub_dir = os.path.join(opf_dir_full, "dk_fonts")
@@ -389,15 +410,15 @@ def build_target(epub_path, out_epub, target_mode, slot_paths, internal_names):
             css_lines.append('body { font-family: "DK-SLOT-SONGTI", serif; }')
             css_lines.append('blockquote { font-family: "DK-SLOT-KAITI", "DK-SLOT-SONGTI", serif; }')
             css_lines.append('figcaption, .duokan-image-maintitle, .duokan-image-subtitle { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }')
-            css_lines.append('ol.duokan-footnote-content, aside[epub|type="footnote"] { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }')
+            css_lines.append('ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"] { font-family: "DK-SLOT-FANGSONG", "DK-SLOT-SONGTI", serif; font-size: 0.88em; }')
 
         # 通用多看图文防拆页、分页、链接与下划线样式修复（不破坏原书精排布局）
         css_lines.append("body { page-break-before: auto; break-before: auto; }")
         css_lines.append("img, svg { max-width: 100%; height: auto; }")
         css_lines.append(".duokan-image-single, figure { page-break-inside: avoid; break-inside: avoid; }")
         css_lines.append("h1, h2, h3, h4 { page-break-after: avoid; break-after: avoid; }")
-        css_lines.append("a { color: inherit; text-decoration: none; }")
-        css_lines.append('a.duokan-footnote, a[epub|type="noteref"] { text-decoration: none; border-bottom: none; vertical-align: super; font-size: 0.75em; line-height: 1; }')
+        css_lines.append("a[href] { color: inherit; text-decoration: underline !important; text-underline-offset: 2px; }")
+        css_lines.append('a.duokan-footnote, a[epub|type="noteref"] { text-decoration: underline !important; vertical-align: super; font-size: 0.78em; line-height: 1; }')
         css_lines.append("u, ins { text-decoration-thickness: 1px; text-underline-offset: 0.15em; }")
         open(patch_css_full, "w", encoding="utf-8").write("\n".join(css_lines) + "\n")
 

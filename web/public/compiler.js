@@ -316,11 +316,13 @@ export async function buildEpubTarget(epubBuffer, targetMode, manifest, onLog = 
     const kaiF = internalNames.kaiti || songF;
     const fangF = internalNames.fangsong || songF;
     const fbF = internalNames.fallbackCJK || songF;
+    const songBase = songF.replace(/\s+Medium$/i, '');
+    const kaiBase = kaiF.replace(/\s+Medium$/i, '');
 
-    cssLines.push(`body { font-family: "${songF}", "${fbF}", serif; }`);
-    cssLines.push(`blockquote { font-family: "${kaiF}", "${songF}", serif; }`);
+    cssLines.push(`body { font-family: "${songF}", "${songBase}", "${fbF}", serif; }`);
+    cssLines.push(`blockquote { font-family: "${kaiF}", "${kaiBase}", "${songF}", serif; }`);
     cssLines.push(`figcaption, .duokan-image-maintitle, .duokan-image-subtitle { font-family: "${fangF}", "${heitiF}", serif; font-size: 0.88em; }`);
-    cssLines.push(`ol.duokan-footnote-content, aside[epub|type="footnote"] { font-family: "${fangF}", "${songF}", serif; font-size: 0.88em; }`);
+    cssLines.push(`ol.duokan-footnote-content, aside[epub|type="footnote"], div[epub|type="footnote"] { font-family: "${fangF}", "${songF}", serif; font-size: 0.88em; }`);
   } else {
     const charsStr = [...allChars].join('');
     onLog(`  [字符统计] 全书去重字符 ${allChars.size} 个，开始 WASM 精准子集化...`);

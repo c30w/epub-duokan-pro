@@ -370,7 +370,39 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
 
     const chapterByHref = new Map(rawChapters.map(c => [c.href, c]));
 
-    // 辅助：将 selector（#id 或 [aid="xxx"]）落位到目标章节的具体 id
+    // 预处理：先补全老式 <a name> / filepos，再为每章建立 id 集合与 aid -> 已有 id 映射
+    const chIdSets = new Map();
+    const chAidExistingId = new Map();
+    for (const ch of rawChapters) {
+      ch.innerHtml = ch.innerHtml.replace(
+        /(<a\b(?![^>]*\bid\s*=)[^>]*\bname\s*=\s*)(["'])([^"']+)\2/gi,
+        '$1$2$3$2 id="$3"'
+      );
+      ch.innerHtml = ch.innerHtml.replace(
+        /(<a\b(?![^>]*\bhref\s*=)[^>]*?)\bfilepos\s*=\s*(["']?)(\d+)\2/gi,
+        '$1href="filepos:$3"'
+      );
+
+      const idSet = new Set();
+      for (const m of ch.innerHtml.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)) {
+        idSet.add(m[1]);
+      }
+      chIdSets.set(ch.href, idSet);
+
+      const aidMap = new Map();
+      for (const m of ch.innerHtml.matchAll(/<[a-z][a-z0-9]*\b([^>]*\baid\s*=\s*["']([^"']+)["'][^>]*)>/gi)) {
+        const attrs = m[1];
+        const aidVal = m[2];
+        const idm = attrs.match(/\bid\s*=\s*["']([^"']+)["']/i);
+        aidMap.set(aidVal, idm ? idm[1] : null);
+      }
+      chAidExistingId.set(ch.href, aidMap);
+    }
+
+    // 延迟注入表（targetHref -> Map(aidVal -> assignedId)），避免在 replace 回调内修改同一章 innerHtml 被外层赋值覆盖
+    const pendingAidInjections = new Map();
+
+    // 辅助：将 selector（#id 或 [aid="xxx"]）落位到目标章节的具体 id（不直接改写 innerHtml）
     function ensureAnchorInChapter(targetHref, selector) {
       if (!selector) return '';
       const idMatch = selector.match(/^#([A-Za-z0-9_.:-]+)$/);
@@ -382,20 +414,62 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
       const aidMatch = selector.match(/^\[aid=["']?([A-Za-z0-9_.:-]+)["']?\]$/i);
       if (aidMatch) {
         const aidVal = aidMatch[1];
-        const targetCh = chapterByHref.get(targetHref);
-        if (!targetCh) return '';
-        const escapedAid = aidVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const tagRe = new RegExp(`(<[a-z][a-z0-9]*\\b[^>]*\\baid\\s*=\\s*["']${escapedAid}["'][^>]*)(>)`, 'i');
-        const tm = targetCh.innerHtml.match(tagRe);
-        if (tm) {
-          const existingId = tm[1].match(/\bid\s*=\s*["']([^"']+)["']/i);
-          if (existingId) return existingId[1];
-          const newId = `dk_aid_${aidVal}`;
-          targetCh.innerHtml = targetCh.innerHtml.replace(tagRe, `$1 id="${newId}"$2`);
-          return newId;
+        const aidMap = chAidExistingId.get(targetHref);
+        if (!aidMap || !aidMap.has(aidVal)) return '';
+        const existingId = aidMap.get(aidVal);
+        if (existingId) return existingId;
+
+        const newId = `dk_aid_${aidVal}`;
+        aidMap.set(aidVal, newId);
+        if (!pendingAidInjections.has(targetHref)) {
+          pendingAidInjections.set(targetHref, new Map());
         }
+        pendingAidInjections.get(targetHref).set(aidVal, newId);
+        chIdSets.get(targetHref)?.add(newId);
+        return newId;
       }
       return '';
+    }
+
+    // 辅助：对同章成对脚注 ID 做精准配对（绕过中文 KF8 resolveHref 多字节偏移错位/越界问题）
+    function findPairedFootnoteTarget(selfId, idSet) {
+      if (!selfId || !idSet) return null;
+      // 1. 回跳链接：note1n / note1_back / fn1n -> note1 / fnref1
+      let m = selfId.match(/^(note|fn|footnote|endnote|zhushi|zhu)[_-]?(\d+)(?:n|_n|_back|back|b)$/i);
+      if (m) {
+        const [, p, n] = m;
+        const cands = [
+          `${p}${n}`, `${p}_${n}`, `${p}-${n}`,
+          `fnref${n}`, `fnref_${n}`, `noteref${n}`, `ref${n}`
+        ];
+        for (const c of cands) {
+          if (c !== selfId && idSet.has(c)) return { targetId: c, isForward: false };
+        }
+      }
+      // 2. 正文脚注引用：note1 / fnref1 / ref1 -> note1n / fn1 / footnote1
+      m = selfId.match(/^(fnref|noteref|ref|cite)[_-]?(\d+)$/i);
+      if (m) {
+        const n = m[2];
+        const cands = [
+          `fn${n}`, `fn_${n}`, `fn-${n}`,
+          `footnote${n}`, `footnote_${n}`,
+          `note${n}n`, `note${n}`, `note_${n}`
+        ];
+        for (const c of cands) {
+          if (c !== selfId && idSet.has(c)) return { targetId: c, isForward: true };
+        }
+      }
+      m = selfId.match(/^(note|fn|footnote|endnote|zhushi|zhu)[_-]?(\d+)$/i);
+      if (m) {
+        const [, p, n] = m;
+        const cands = [
+          `${p}${n}n`, `${p}${n}_n`, `${p}${n}_back`, `${p}_${n}n`, `fnote${n}`
+        ];
+        for (const c of cands) {
+          if (c !== selfId && idSet.has(c)) return { targetId: c, isForward: true };
+        }
+      }
+      return null;
     }
 
     // 辅助：用 parser.resolveHref 将 kindle:pos: / filepos: 转为 { targetHref, anchorId }
@@ -419,47 +493,63 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
     const footnoteTargets = new Map(); // targetHref -> Set(anchorId)
 
     for (const ch of rawChapters) {
-      // 补全老式 <a name="foo"> 为 id="foo"
-      ch.innerHtml = ch.innerHtml.replace(
-        /(<a\b(?![^>]*\bid\s*=)[^>]*\bname\s*=\s*)(["'])([^"']+)\2/gi,
-        '$1$2$3$2 id="$3"'
-      );
-
-      // 兼容仅有 filepos="000123" 而无 href 的老式 MOBI6 链接
-      ch.innerHtml = ch.innerHtml.replace(
-        /(<a\b(?![^>]*\bhref\s*=)[^>]*?)\bfilepos\s*=\s*(["']?)(\d+)\2/gi,
-        '$1href="filepos:$3"'
-      );
+      const idSet = chIdSets.get(ch.href);
 
       ch.innerHtml = ch.innerHtml.replace(
         /(<a\b[^>]*\bhref\s*=\s*)(["'])([^"']+)\2([^>]*>)([\s\S]*?)(<\/a>)/gi,
         (full, pre, q, rawHref, post, inner, closeTag) => {
           const href = rawHref.trim();
+          const attrs = pre + post;
+          const selfIdMatch = attrs.match(/\bid\s*=\s*["']([^"']+)["']/i);
+          const selfId = selfIdMatch ? selfIdMatch[1] : '';
+          const plainInner = inner.replace(/<[^>]+>/g, '').trim();
+          const isFnLike = /^(\[\d+\]|\(\d+\)|（\d+）|[①-⑳⑴-⒇]|注\d*|\*\d*|\d{1,3})$/.test(plainInner) || /<sup\b/i.test(inner);
+
           let finalHref = href;
           let targetHref = ch.href;
           let targetAnchor = '';
+          let paired = null;
 
-          if (/^(kindle:|filepos:)/i.test(href)) {
+          // 优先检查同章成对脚注 ID（精准纠偏中文 KF8 字节偏移错位与越界）
+          if (selfId && (/^(kindle:|filepos:)/i.test(href) || href === '#')) {
+            paired = findPairedFootnoteTarget(selfId, idSet);
+          }
+
+          if (paired) {
+            resolvedLinkCount++;
+            targetHref = ch.href;
+            targetAnchor = paired.targetId;
+            finalHref = `#${paired.targetId}`;
+          } else if (/^(kindle:|filepos:)/i.test(href)) {
             const resolved = resolveKindleUri(href);
-            if (resolved) {
+            if (resolved && (resolved.anchorId || resolved.targetHref !== ch.href)) {
               resolvedLinkCount++;
               targetHref = resolved.targetHref;
               targetAnchor = resolved.anchorId;
               const relFile = targetHref === ch.href ? '' : targetHref.replace(/^Text\//, '');
-              finalHref = targetAnchor ? `${relFile}#${targetAnchor}` : (relFile || '#');
+              finalHref = targetAnchor ? `${relFile}#${targetAnchor}` : relFile;
             } else {
-              // 解析失败时移除无效 href 协议，避免 KOReader 报「无效/外部链接」
-              return `<span class="dk-broken-link">${inner}</span>`;
+              // 解析失败或仅落回本页无锚点时，剥离无效链接避免产生死 "#" 或 KOReader 报错
+              return selfId
+                ? `<span id="${selfId}" class="dk-broken-link">${inner}</span>`
+                : `<span class="dk-broken-link">${inner}</span>`;
             }
+          } else if (href === '#') {
+            return selfId
+              ? `<span id="${selfId}" class="dk-broken-link">${inner}</span>`
+              : `<span class="dk-broken-link">${inner}</span>`;
           } else if (href.startsWith('#') && href.length > 1) {
             targetAnchor = href.slice(1);
           }
 
-          // 智能识别脚注链接（如 [1]、①、<sup>1</sup>），补全 epub:type="noteref" 并记录脚注容器
-          const plainInner = inner.replace(/<[^>]+>/g, '').trim();
-          const isFnLike = /^(\[\d+\]|\(\d+\)|（\d+）|[①-⑳⑴-⒇]|注\d*|\*\d*|\d{1,3})$/.test(plainInner) || /<sup\b/i.test(inner);
-          const isBackLink = /\bid\s*=\s*["'][^"']*(?:n|_back|fn|note\d+n)["']/i.test(pre + post);
-          if (isFnLike && !isBackLink && targetAnchor && !/epub:type/i.test(pre + post)) {
+          // 智能识别脚注正向引用，补全 epub:type="noteref" 并记录脚注容器
+          const isBackLink = paired
+            ? !paired.isForward
+            : /\bid\s*=\s*["'][^"']*(?:n|_back|fn|note\d+n)["']/i.test(attrs);
+          const shouldMarkNoteref = paired
+            ? paired.isForward
+            : (isFnLike && !isBackLink && Boolean(targetAnchor));
+          if (shouldMarkNoteref && targetAnchor && !/epub:type/i.test(attrs)) {
             post = ' epub:type="noteref"' + post;
             if (!footnoteTargets.has(targetHref)) footnoteTargets.set(targetHref, new Set());
             footnoteTargets.get(targetHref).add(targetAnchor);
@@ -472,62 +562,7 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
       ch.innerHtml = ch.innerHtml.replace(/\s+filepos\s*=\s*["'][^"']*["']/gi, '');
     }
 
-    // 第三遍：把脚注目标 id 提升到外层完整段落/容器（<div class="fnote"> / <p> / <li>）并标 epub:type="footnote"
-    // 解决 Kindle 弹窗只抓到 <a id="note1n">[1]</a> 导致「标注无正文」的问题！
-    for (const [tHref, idSet] of footnoteTargets.entries()) {
-      const targetCh = chapterByHref.get(tHref);
-      if (!targetCh) continue;
-      for (const fid of idSet) {
-        const esc = fid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        // 情形 1：<div class="fnote"...><p...><a id="note1n"...>[1]</a> 正文...</p></div>
-        const fnoteDivRe = new RegExp(
-          `(<div\\b[^>]*class\\s*=\\s*["'][^"']*fnote[^"']*["'][^>]*)(>)([\\s\\S]{0,120}?<a\\b[^>]*)\\bid\\s*=\\s*["']${esc}["']`,
-          'i'
-        );
-        if (fnoteDivRe.test(targetCh.innerHtml)) {
-          targetCh.innerHtml = targetCh.innerHtml.replace(
-            fnoteDivRe,
-            (m, divOpen, gt, mid) => {
-              const addId = /\bid\s*=/i.test(divOpen) ? '' : ` id="${fid}"`;
-              const addType = /epub:type/i.test(divOpen) ? '' : ' epub:type="footnote"';
-              return `${divOpen}${addId}${addType}${gt}${mid}`;
-            }
-          );
-          continue;
-        }
-        // 情形 2：<p ...><a id="note1n"...>[1]</a> 正文...</p> 或 <li ...><a id="note1n"...>
-        const blockRe = new RegExp(
-          `(<(?:p|li|aside|div)\\b[^>]*)(>)(\\s*(?:<span\\b[^>]*>)?\\s*<a\\b[^>]*)\\bid\\s*=\\s*["']${esc}["']`,
-          'i'
-        );
-        if (blockRe.test(targetCh.innerHtml)) {
-          targetCh.innerHtml = targetCh.innerHtml.replace(
-            blockRe,
-            (m, blkOpen, gt, mid) => {
-              const addId = /\bid\s*=/i.test(blkOpen) ? '' : ` id="${fid}"`;
-              const addType = /epub:type/i.test(blkOpen) ? '' : ' epub:type="footnote"';
-              return `${blkOpen}${addId}${addType}${gt}${mid}`;
-            }
-          );
-          continue;
-        }
-        // 情形 3：id 本身就在 <p>/<div...>/<aside>/<li> 上，直接补 epub:type="footnote"
-        const selfRe = new RegExp(
-          `(<(?:p|li|aside|div|section)\\b(?![^>]*epub:type)[^>]*\\bid\\s*=\\s*["']${esc}["'][^>]*)(>)`,
-          'i'
-        );
-        targetCh.innerHtml = targetCh.innerHtml.replace(selfRe, '$1 epub:type="footnote"$2');
-      }
-    }
-
-    const chapters = rawChapters.map((ch, idx) => ({
-      id: ch.id,
-      href: ch.href,
-      title: ch.title,
-      xhtml: wrapXhtml(ch.title || meta.title || `Chapter ${idx + 1}`, ch.innerHtml, ch.cssHrefs)
-    }));
-
-    // 目录扁平化映射（同时支持 #id 与 [aid="..."] 精准定位）
+    // 目录扁平化映射（在批量注入 aid 之前先解析，使目录引用的 aid 也纳入 pendingAidInjections）
     const toc = [];
     const rawToc = parser.getToc ? parser.getToc() : [];
     function walkToc(items) {
@@ -547,6 +582,84 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
       }
     }
     walkToc(rawToc);
+
+    // 批量注入所有待落位的 [aid="..."] -> id="dk_aid_..."（不会与任何 replace 冲突覆盖）
+    for (const [tHref, aidToId] of pendingAidInjections.entries()) {
+      const targetCh = chapterByHref.get(tHref);
+      if (!targetCh) continue;
+      for (const [aidVal, newId] of aidToId.entries()) {
+        const escapedAid = aidVal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const tagRe = new RegExp(`(<[a-z][a-z0-9]*\\b[^>]*\\baid\\s*=\\s*["']${escapedAid}["'][^>]*)(>)`, 'i');
+        targetCh.innerHtml = targetCh.innerHtml.replace(tagRe, (m, openTag, gt) => {
+          if (/\bid\s*=/i.test(openTag)) return m;
+          return `${openTag} id="${newId}"${gt}`;
+        });
+      }
+    }
+
+    // 第三遍：把脚注目标 id 提升到外层完整段落/容器（<div class="fnote"> / <p> / <li>）并标 epub:type="footnote"
+    // 解决 Kindle 弹窗只抓到 <a id="note1n">[1]</a> 导致「标注无正文」的问题！
+    for (const [tHref, idSet] of footnoteTargets.entries()) {
+      const targetCh = chapterByHref.get(tHref);
+      if (!targetCh) continue;
+      for (const fid of idSet) {
+        const esc = fid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const promoteIdIntoOpenTag = (openTag) => {
+          let res = openTag;
+          const oldIdM = res.match(/\bid\s*=\s*["']([^"']+)["']/i);
+          if (oldIdM) {
+            if (oldIdM[1] !== fid) {
+              // 如果外层容器原本有 dk_aid_xxx，替换为语义脚注 id（并稍后不产生双 id）
+              res = res.replace(/\bid\s*=\s*["'][^"']+["']/i, `id="${fid}"`);
+            }
+          } else {
+            res += ` id="${fid}"`;
+          }
+          if (!/epub:type/i.test(res)) {
+            res += ' epub:type="footnote"';
+          }
+          return res;
+        };
+
+        // 情形 1：<div class="fnote"...><p...><a id="note1n"...>[1]</a> 正文...</p></div>
+        const fnoteDivRe = new RegExp(
+          `(<div\\b[^>]*class\\s*=\\s*["'][^"']*fnote[^"']*["'][^>]*)(>)([\\s\\S]{0,160}?<a\\b[^>]*)\\bid\\s*=\\s*["']${esc}["']`,
+          'i'
+        );
+        if (fnoteDivRe.test(targetCh.innerHtml)) {
+          targetCh.innerHtml = targetCh.innerHtml.replace(
+            fnoteDivRe,
+            (m, divOpen, gt, mid) => `${promoteIdIntoOpenTag(divOpen)}${gt}${mid}`
+          );
+          continue;
+        }
+        // 情形 2：<p ...><a id="note1n"...>[1]</a> 正文...</p> 或 <li ...><a id="note1n"...>
+        const blockRe = new RegExp(
+          `(<(?:p|li|aside|div)\\b[^>]*)(>)(\\s*(?:<span\\b[^>]*>)?\\s*<a\\b[^>]*)\\bid\\s*=\\s*["']${esc}["']`,
+          'i'
+        );
+        if (blockRe.test(targetCh.innerHtml)) {
+          targetCh.innerHtml = targetCh.innerHtml.replace(
+            blockRe,
+            (m, blkOpen, gt, mid) => `${promoteIdIntoOpenTag(blkOpen)}${gt}${mid}`
+          );
+          continue;
+        }
+        // 情形 3：id 本身就在 <p>/<div...>/<aside>/<li> 上，直接补 epub:type="footnote"
+        const selfRe = new RegExp(
+          `(<(?:p|li|aside|div|section)\\b(?![^>]*epub:type)[^>]*\\bid\\s*=\\s*["']${esc}["'][^>]*)(>)`,
+          'i'
+        );
+        targetCh.innerHtml = targetCh.innerHtml.replace(selfRe, '$1 epub:type="footnote"$2');
+      }
+    }
+
+    const chapters = rawChapters.map((ch, idx) => ({
+      id: ch.id,
+      href: ch.href,
+      title: ch.title,
+      xhtml: wrapXhtml(ch.title || meta.title || `Chapter ${idx + 1}`, ch.innerHtml, ch.cssHrefs)
+    }));
 
     onLog(`  [资源提取] ${chapters.length} 章节 · ${images.length + (coverImage ? 1 : 0)} 图片 · ${styles.length} 样式表 · 修复 ${resolvedLinkCount} 处目录/标注链接`);
     return await assembleStandardEpub({

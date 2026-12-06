@@ -5,7 +5,7 @@
     "songti": {
       "label": "正文宋体",
       "file": "SourceHanSerifCN-Medium.otf",
-      "family": "Source Han Serif CN",
+      "family": "Source Han Serif CN Medium",
       "display": "思源宋体 Medium（墨水屏适中加粗）",
       "size": 11734704
     },
@@ -19,7 +19,7 @@
     "kaiti": {
       "label": "引文楷体",
       "file": "LXGWWenKai-Medium.ttf",
-      "family": "LXGW WenKai",
+      "family": "LXGW WenKai Medium",
       "display": "霞鹜文楷 Medium（墨水屏加粗）",
       "size": 25800076
     },
@@ -33,7 +33,7 @@
     "heiti": {
       "label": "一级黑体",
       "file": "SourceHanSansCN-Medium.otf",
-      "family": "Source Han Sans CN",
+      "family": "Source Han Sans CN Medium",
       "display": "思源黑体 Medium",
       "size": 8406556
     },
@@ -54,7 +54,7 @@
     "fallbackCJK": {
       "label": "CJK 兜底",
       "file": "SourceHanSerifCN-Medium.otf",
-      "family": "Source Han Serif CN",
+      "family": "Source Han Serif CN Medium",
       "display": "思源宋体 Medium（墨水屏适中加粗）",
       "size": 11734704
     }
