@@ -15,9 +15,9 @@
 - **多格式一站式转换**
   - **在线网页版 DuoPub**：支持直接拖入 `.epub` / `.kepub` / `.kepub.epub` / `.azw3` / `.kf8` / `.mobi` / `.azw` / `.prc` / `.fb2` / `.fb2.zip`，非 EPUB 格式在浏览器本地自动解包转为标准 EPUB 3 后再进行双端编译。
   - **桌面端（Windows GUI & Python CLI）**：支持 `.epub` / `.kepub` / `.fb2` / `.fb2.zip`（安装 Calibre `ebook-convert` 后亦支持 `.azw3` / `.mobi`）。
-- **深度精排与容错修复（经 50+ 真实多看/社科/大部头书库验证）**
-  - **智能字体归槽与白名单保护**：自动保护原书真实内嵌字体；将多看私有字体及常见中文字体缩写（如 `DK-SONGTI`、`fzlth`、`STHei`、`STKai`、`MKai`、`FZXY`、`xht`、`TBGothic` 等）按语义精准归入 8 个槽位；支持西文衬线体中英分流。
-  - **AZW3 / MOBI 链接与脚注全链路修复**：支持同章与跨章成对脚注精准配对（纠偏 KF8 中文 UTF-8 字节偏移漂移）、防短注脚跨容器覆盖、排除目录页与回跳链接误标、自动提取 CSS 内嵌 `blob:` 背景图、终极断链自愈（0 断链），并内置上游 `mobi-parser` 循环引用与空指针防崩溃补丁。
+- **深度精排与容错修复（经大量多看/社科/大部头书库回归复测）**
+  - **智能字体归槽与白名单保护**：自动保护原书真实内嵌字体；将多看私有字体及常见中文字体名/缩写（如 `DK-SONGTI`、`fzlth`、`STHei`、`STKai`、`MKai`、`BiauKai`、`FZXY`、`dbs`、`xh`、`xht`、`TBGothic` 等）按语义精准归入 8 个槽位；兼容行内样式 HTML 实体引号并自动清理空 `font-family` 声明；支持西文衬线体中英分流。
+  - **AZW3 / MOBI 链接、脚注与 XHTML 严格合规修复**：支持同章与跨章成对脚注精准配对（纠偏 KF8 中文 UTF-8 字节偏移漂移）、单次线性扫描高效提升脚注容器、防短注脚跨容器覆盖、排除目录页与回跳链接误标、自动提取 CSS 内嵌 `blob:` 背景图、终极断链自愈（0 断链）；自动规范 MOBI6 未自闭合空标签、清理 `<mbp:pagebreak>` 与残留 `kindle:` `<link>`、将 HTML 命名实体转为合法 XML 数值实体并转义裸 `&`，内置上游 `mobi-parser` 循环引用与空指针防崩溃补丁。
   - **CSS 规范化与防双重上标**：自动注入 `@namespace epub "http://www.idpf.org/2007/ops";`，双端统一覆盖 `aside/div/p[epub|type="footnote"]`，防止 `<sup>` 内嵌 `noteref` 二次缩小漂移，并优化大部头电子书编译速度。
 - **专为墨水屏优化的开源字库**
   - 仓库内置 7 款 **100% SIL Open Font License 1.1** 开源中文字体（位于 `open-fonts/`），采用专为 E-Ink 墨水屏调优的适中字重（思源宋体 Medium/Bold、霞鹜文楷 Medium、思源黑体 Medium/Regular、朱雀仿宋、jf open 粉圆），清晰锐利、无商业版权风险。

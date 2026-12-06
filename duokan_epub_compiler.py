@@ -52,19 +52,19 @@ def get_internal_font_family(font_path):
 
 def classify_slot(family_name):
     n = family_name.strip()
-    if re.match(r"^(times|times new roman|georgia|garamond|palatino|cambria|baskerville)$", n, re.I):
+    if re.match(r"^(times|times new roman|georgia|garamond|ebgaramond|palatino|cambria|baskerville)$", n, re.I):
         return "western_serif"
-    if re.search(r"xihei|细黑|light|code|consolas|courier|mying|英黑|dk-xiheiti|dk-code|^xht$", n, re.I):
+    if re.search(r"xihei|细黑|light|code|consolas|courier|inconsolata|mying|英黑|dk-xiheiti|dk-code|^xht$|^xh$", n, re.I):
         return "xihei"
-    if re.search(r"pingfang|苹方|hiragino|heiti|黑体|黑|sans|gothic|雅黑|yahei|lanting|兰亭|fzlth|fzltzh|fzhei|sthei|hyqh|qihei|^lth$|dk-heiti|^h1$|^h1\s|^ht$", n, re.I):
+    if re.search(r"pingfang|苹方|hiragino|heiti|heiiti|黑体|黑|sans|gothic|雅黑|yahei|lanting|兰亭|fzlth|fzltzh|fzhei|sthei|shanghei|dengxian|等线|hyqh|qihei|^lth$|^hei$|dk-heiti|^h1$|^h1\s|^ht$|^(?:arial|helvetica|verdana|lucida grande|geneva)$", n, re.I):
         return "heiti"
-    if re.search(r"fangsong|仿宋|fzfs|fzfangsong|stfangsong|stfang|dk-fangsong|^fs$", n, re.I):
+    if re.search(r"fangsong|仿宋|fssong|fzfs|fzfangsong|stfangsong|stfang|dk-fangsong|^fs$", n, re.I):
         return "fangsong"
-    if re.search(r"kaiti|楷体|楷|wenkai|标楷|fzkai|fzkt|hykt|stkaiti|stkai|mkai|dk-kaiti|^kt$|^ktpy$", n, re.I):
+    if re.search(r"kaiti|楷体|楷|wenkai|标楷|biaukai|\\6a19\\6977\\9ad4|fzkai|fzkt|hykt|stkaiti|stkai|mkai|dk-kaiti|^kai$|^kt$|^ktpy$|^xk$", n, re.I):
         return "kaiti"
     if re.search(r"yuanti|圆体|幼圆|youyuan|yuan|fzyt|hyyt|fzxy|^fzy\d*|^yt$", n, re.I):
         return "yuanti"
-    if re.search(r"biaosong|标宋|xiaobiao|fzxbs|fzbs|stzhongsong|^xbs$|shusong|书宋|huali|华隶|dk-xiaobiaosong|^h2$|^h2\s|^h3$|^h3\s", n, re.I):
+    if re.search(r"biaosong|标宋|xiaobiao|fzxbs|fzbs|fzlb|stzhongsong|中宋|隶书|加粗|serifsc-bold|^dbs$|^bs$|^ls$|^xbs$|shusong|书宋|huali|华隶|dk-xiaobiaosong|^h2$|^h2\s|^h3$|^h3\s", n, re.I):
         return "biaosong"
     if re.search(r"songti|宋体|宋|song|mincho|明体|明朝|fzsong|stsong|simsun|nsimsun|dk-songti|dk-serif|華新|华新|^zw$|^zw-|^st$", n, re.I):
         return "songti"
@@ -136,15 +136,20 @@ def extract_and_rewrite_families(css_text, embedded_whitelist, used_slots, famil
     def repl(match):
         prefix = match.group(1)
         raw_val = match.group(2)
+        semi = match.group(3)
         has_important = bool(re.search(r"!\s*important\s*$", raw_val, flags=re.I))
-        val_clean = re.sub(r"!\s*important\s*$", "", raw_val, flags=re.I).strip()
+        val_clean = re.sub(r"!\s*important\s*$", "", raw_val, flags=re.I)
+        val_clean = re.sub(r"&#39;|&apos;", "'", val_clean, flags=re.I)
+        val_clean = re.sub(r"&quot;", '"', val_clean, flags=re.I).strip()
+        if not val_clean or val_clean.lower() == "none":
+            return ""
         items = [x.strip() for x in val_clean.split(",")]
         new_items = []
         for it in items:
             clean = it.strip().strip('"').strip("'").strip()
-            if not clean:
+            if not clean or clean.lower() == "none":
                 continue
-            if clean.lower() in GENERIC_FAMILIES or clean.lower() == "none" or clean in embedded_whitelist:
+            if clean.lower() in GENERIC_FAMILIES or clean in embedded_whitelist:
                 new_items.append(it)
                 continue
             slot = classify_slot(clean)
@@ -166,10 +171,12 @@ def extract_and_rewrite_families(css_text, embedded_whitelist, used_slots, famil
                     new_items.append(it)
                 else:
                     new_items.append(it)
+        if not new_items:
+            return ""
         suffix = " !important" if has_important else ""
-        return prefix + ", ".join(new_items) + suffix
+        return prefix + ", ".join(new_items) + suffix + semi
 
-    return re.sub(r"(font-family\s*:\s*)([^;}{]+)", repl, css_text, flags=re.I)
+    return re.sub(r"(font-family\s*:\s*)((?:&#\d+;|&[a-z]+;|[^;}{])*)(;?)", repl, css_text, flags=re.I)
 
 
 def upgrade_duokan_xhtml(html_text, patch_css_rel):

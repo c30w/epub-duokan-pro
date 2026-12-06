@@ -55,25 +55,25 @@ function getExtLower(filename) {
 
 export function classifySlot(familyName) {
   const n = familyName.trim();
-  if (/^(times|times new roman|georgia|garamond|palatino|cambria|baskerville)$/i.test(n)) {
+  if (/^(times|times new roman|georgia|garamond|ebgaramond|palatino|cambria|baskerville)$/i.test(n)) {
     return 'western_serif';
   }
-  if (/xihei|细黑|light|code|consolas|courier|mying|英黑|dk-xiheiti|dk-code|^xht$/i.test(n)) {
+  if (/xihei|细黑|light|code|consolas|courier|inconsolata|mying|英黑|dk-xiheiti|dk-code|^xht$|^xh$/i.test(n)) {
     return 'xihei';
   }
-  if (/pingfang|苹方|hiragino|heiti|黑体|黑|sans|gothic|雅黑|yahei|lanting|兰亭|fzlth|fzltzh|fzhei|sthei|hyqh|qihei|^lth$|dk-heiti|^h1$|^h1\s|^ht$/i.test(n)) {
+  if (/pingfang|苹方|hiragino|heiti|heiiti|黑体|黑|sans|gothic|雅黑|yahei|lanting|兰亭|fzlth|fzltzh|fzhei|sthei|shanghei|dengxian|等线|hyqh|qihei|^lth$|^hei$|dk-heiti|^h1$|^h1\s|^ht$|^(?:arial|helvetica|verdana|lucida grande|geneva)$/i.test(n)) {
     return 'heiti';
   }
-  if (/fangsong|仿宋|fzfs|fzfangsong|stfangsong|stfang|dk-fangsong|^fs$/i.test(n)) {
+  if (/fangsong|仿宋|fssong|fzfs|fzfangsong|stfangsong|stfang|dk-fangsong|^fs$/i.test(n)) {
     return 'fangsong';
   }
-  if (/kaiti|楷体|楷|wenkai|标楷|fzkai|fzkt|hykt|stkaiti|stkai|mkai|dk-kaiti|^kt$|^ktpy$/i.test(n)) {
+  if (/kaiti|楷体|楷|wenkai|标楷|biaukai|\\6a19\\6977\\9ad4|fzkai|fzkt|hykt|stkaiti|stkai|mkai|dk-kaiti|^kai$|^kt$|^ktpy$|^xk$/i.test(n)) {
     return 'kaiti';
   }
   if (/yuanti|圆体|幼圆|youyuan|yuan|fzyt|hyyt|fzxy|^fzy\d*|^yt$/i.test(n)) {
     return 'yuanti';
   }
-  if (/biaosong|标宋|xiaobiao|fzxbs|fzbs|stzhongsong|^xbs$|shusong|书宋|huali|华隶|dk-xiaobiaosong|^h2$|^h2\s|^h3$|^h3\s/i.test(n)) {
+  if (/biaosong|标宋|xiaobiao|fzxbs|fzbs|fzlb|stzhongsong|中宋|隶书|加粗|serifsc-bold|^dbs$|^bs$|^ls$|^xbs$|shusong|书宋|huali|华隶|dk-xiaobiaosong|^h2$|^h2\s|^h3$|^h3\s/i.test(n)) {
     return 'biaosong';
   }
   if (/songti|宋体|宋|song|mincho|明体|明朝|fzsong|stsong|simsun|nsimsun|dk-songti|dk-serif|華新|华新|^zw$|^zw-|^st$/i.test(n)) {
@@ -113,9 +113,17 @@ function stripBrokenFontFaces(cssText, existingFontBasenames, embeddedWhitelist)
 }
 
 function extractAndRewriteFamilies(cssText, embeddedWhitelist, usedSlots, familyToSlot, rewriteMap = null) {
-  return cssText.replace(/(font-family\s*:\s*)([^;}{]+)/gi, (_, prefix, rawVal) => {
+  // 允许匹配 HTML 行内 style 中的实体引号（如 &#39; / &quot;），避免在实体分号处提前截断
+  return cssText.replace(/(font-family\s*:\s*)((?:&#\d+;|&[a-z]+;|[^;}{])*)(;?)/gi, (full, prefix, rawVal, semi) => {
     const hasImportant = /!important\s*$/i.test(rawVal);
-    const valClean = rawVal.replace(/!important\s*$/i, '').trim();
+    const valClean = rawVal
+      .replace(/!important\s*$/i, '')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&quot;/gi, '"')
+      .trim();
+    if (!valClean || valClean.toLowerCase() === 'none') {
+      return '';
+    }
     const items = valClean.split(',').map(x => x.trim());
     const newItems = [];
     for (const it of items) {
@@ -147,7 +155,8 @@ function extractAndRewriteFamilies(cssText, embeddedWhitelist, usedSlots, family
         }
       }
     }
-    return prefix + newItems.join(', ') + (hasImportant ? ' !important' : '');
+    if (newItems.length === 0) return '';
+    return prefix + newItems.join(', ') + (hasImportant ? ' !important' : '') + semi;
   });
 }
 

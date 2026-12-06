@@ -68,7 +68,41 @@ function base64ToUint8Array(b64) {
   return out;
 }
 
+const HTML_NAMED_ENTITIES_TO_NUMERIC = {
+  nbsp: '&#160;', ensp: '&#8194;', emsp: '&#8195;', thinsp: '&#8201;',
+  zwnj: '&#8204;', zwj: '&#8205;', shy: '&#173;',
+  ndash: '&#8211;', mdash: '&#8212;', hellip: '&#8230;',
+  lsquo: '&#8216;', rsquo: '&#8217;', ldquo: '&#8220;', rdquo: '&#8221;',
+  laquo: '&#171;', raquo: '&#187;', bull: '&#8226;', middot: '&#183;',
+  copy: '&#169;', reg: '&#174;', trade: '&#8482;', sect: '&#167;',
+  deg: '&#176;', plusmn: '&#177;', times: '&#215;', divide: '&#247;',
+  frac14: '&#188;', frac12: '&#189;', frac34: '&#190;',
+  euro: '&#8364;', pound: '&#163;', yen: '&#165;', cent: '&#162;',
+  larr: '&#8592;', uarr: '&#8593;', rarr: '&#8594;', darr: '&#8595;',
+  hearts: '&#9829;', spades: '&#9824;', clubs: '&#9827;', diams: '&#9830;'
+};
+
+function normalizeXhtmlBody(html) {
+  let out = html;
+  // 移除 Kindle 专有未声明命名空间的 <mbp:pagebreak> 与残留的 body 内 <link href="kindle:...">
+  out = out.replace(/<\/?mbp:pagebreak\b[^>]*>/gi, '');
+  out = out.replace(/<link\b[^>]*href\s*=\s*["']kindle:[^"']*["'][^>]*\/?>/gi, '');
+  // 将 MOBI6 / HTML5 未自闭合的空标签规范为 XHTML 自闭合标签
+  out = out.replace(/<(br|hr|img|meta|link|col|wbr)\b([^>]*?)(?<!\/)>/gi, '<$1$2/>');
+  // 将 EPUB 3 严格 XML 不识别的 HTML 命名实体转为数值实体，并转义裸 &
+  out = out.replace(/&([a-zA-Z][a-zA-Z0-9]+);/g, (full, name) => {
+    const low = name.toLowerCase();
+    if (low === 'amp' || low === 'lt' || low === 'gt' || low === 'quot' || low === 'apos') {
+      return full;
+    }
+    return HTML_NAMED_ENTITIES_TO_NUMERIC[low] || `&amp;${name};`;
+  });
+  out = out.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/gi, '&amp;');
+  return out;
+}
+
 function wrapXhtml(title, bodyHtml, cssHrefs = []) {
+  const safeBody = normalizeXhtmlBody(bodyHtml);
   const links = cssHrefs
     .map(href => `  <link rel="stylesheet" type="text/css" href="${escapeXml(href)}" />`)
     .join('\n');
@@ -81,7 +115,7 @@ function wrapXhtml(title, bodyHtml, cssHrefs = []) {
 ${links}
 </head>
 <body>
-${bodyHtml}
+${safeBody}
 </body>
 </html>
 `;
@@ -675,63 +709,63 @@ async function convertMobiLikeToEpub(arrayBuffer, fmt, filename, onLog) {
     }
 
     // 第三遍：把脚注目标 id 提升到外层完整段落/容器（<div class="fnote"> / <p> / <li>）并标 epub:type="footnote"
-    // 解决 Kindle 弹窗只抓到 <a id="note1n">[1]</a> 导致「标注无正文」的问题！
+    // 采用单次线性扫描 + Set O(1) 查表，避免大部头全集数千条注脚导致 O(M*L) 性能瓶颈
     const renamedIdsByHref = new Map(); // targetHref -> Map(oldId -> newId)
     for (const [tHref, idSet] of footnoteTargets.entries()) {
       const targetCh = chapterByHref.get(tHref);
-      if (!targetCh) continue;
-      for (const fid of idSet) {
-        const esc = fid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const promoteIdIntoOpenTag = (openTag) => {
-          let res = openTag;
-          const oldIdM = res.match(/\bid\s*=\s*["']([^"']+)["']/i);
-          if (oldIdM) {
-            if (oldIdM[1] !== fid) {
-              // 记录被覆盖的旧 id（如 dk_aid_xxx），稍后统一重写全书引用避免断链
-              if (!renamedIdsByHref.has(tHref)) renamedIdsByHref.set(tHref, new Map());
-              renamedIdsByHref.get(tHref).set(oldIdM[1], fid);
-              res = res.replace(/\bid\s*=\s*["'][^"']+["']/i, `id="${fid}"`);
-            }
-          } else {
-            res += ` id="${fid}"`;
-          }
-          if (!/epub:type/i.test(res)) {
-            res += ' epub:type="footnote"';
-          }
-          return res;
-        };
+      if (!targetCh || idSet.size === 0) continue;
 
-        // 情形 1：<div class="fnote"...><p...><a id="note1n"...>[1]</a> 正文...</p></div>
-        // 严格禁止跨越 </div> 或嵌套 <div，防止短注脚被下一条覆盖！
-        const fnoteDivRe = new RegExp(
-          `(<div\\b[^>]*class\\s*=\\s*["'][^"']*fnote[^"']*["'][^>]*)(>)((?:(?!<\\/?div\\b)[\\s\\S]){0,200}?<a\\b[^>]*)\\bid\\s*=\\s*["']${esc}["']`,
-          'i'
-        );
-        if (fnoteDivRe.test(targetCh.innerHtml)) {
-          targetCh.innerHtml = targetCh.innerHtml.replace(
-            fnoteDivRe,
-            (m, divOpen, gt, mid) => `${promoteIdIntoOpenTag(divOpen)}${gt}${mid}`
-          );
-          continue;
+      const handled = new Set();
+      const promoteIdIntoOpenTag = (openTag, fid) => {
+        let res = openTag;
+        const oldIdM = res.match(/\bid\s*=\s*["']([^"']+)["']/i);
+        if (oldIdM) {
+          if (oldIdM[1] !== fid) {
+            if (!renamedIdsByHref.has(tHref)) renamedIdsByHref.set(tHref, new Map());
+            renamedIdsByHref.get(tHref).set(oldIdM[1], fid);
+            res = res.replace(/\bid\s*=\s*["'][^"']+["']/i, `id="${fid}"`);
+          }
+        } else {
+          res += ` id="${fid}"`;
         }
-        // 情形 2：<p ...><a id="note1n"...>[1]</a> 正文...</p> 或 <li ...><a id="note1n"...>
-        const blockRe = new RegExp(
-          `(<(?:p|li|aside|div)\\b[^>]*)(>)(\\s*(?:<span\\b[^>]*>)?\\s*<a\\b[^>]*)\\bid\\s*=\\s*["']${esc}["']`,
-          'i'
-        );
-        if (blockRe.test(targetCh.innerHtml)) {
-          targetCh.innerHtml = targetCh.innerHtml.replace(
-            blockRe,
-            (m, blkOpen, gt, mid) => `${promoteIdIntoOpenTag(blkOpen)}${gt}${mid}`
-          );
-          continue;
+        if (!/epub:type/i.test(res)) {
+          res += ' epub:type="footnote"';
         }
-        // 情形 3：id 本身就在 <p>/<div...>/<aside>/<li> 上，直接补 epub:type="footnote"
-        const selfRe = new RegExp(
-          `(<(?:p|li|aside|div|section)\\b(?![^>]*epub:type)[^>]*\\bid\\s*=\\s*["']${esc}["'][^>]*)(>)`,
-          'i'
+        return res;
+      };
+
+      // 情形 1：<div class="fnote"...><p...><a id="note1n"...>[1]</a> 正文...</p></div>（禁止跨越 </div> 或 <div）
+      targetCh.innerHtml = targetCh.innerHtml.replace(
+        /(<div\b[^>]*class\s*=\s*["'][^"']*fnote[^"']*["'][^>]*)(>)((?:(?!<\/?div\b)[\s\S]){0,200}?<a\b[^>]*)\bid\s*=\s*["']([^"']+)["']/gi,
+        (m, divOpen, gt, mid, fid) => {
+          if (!idSet.has(fid) || handled.has(fid)) return m;
+          handled.add(fid);
+          return `${promoteIdIntoOpenTag(divOpen, fid)}${gt}${mid}`;
+        }
+      );
+
+      // 情形 2：<p ...><a id="note1n"...>[1]</a> 正文...</p> 或 <li ...><a id="note1n"...>
+      if (handled.size < idSet.size) {
+        targetCh.innerHtml = targetCh.innerHtml.replace(
+          /(<(?:p|li|aside|div)\b[^>]*)(>)(\s*(?:<span\b[^>]*>)?\s*<a\b[^>]*)\bid\s*=\s*["']([^"']+)["']/gi,
+          (m, blkOpen, gt, mid, fid) => {
+            if (!idSet.has(fid) || handled.has(fid)) return m;
+            handled.add(fid);
+            return `${promoteIdIntoOpenTag(blkOpen, fid)}${gt}${mid}`;
+          }
         );
-        targetCh.innerHtml = targetCh.innerHtml.replace(selfRe, '$1 epub:type="footnote"$2');
+      }
+
+      // 情形 3：id 本身就在 <p>/<div...>/<aside>/<li>/<section> 上，直接补 epub:type="footnote"
+      if (handled.size < idSet.size) {
+        targetCh.innerHtml = targetCh.innerHtml.replace(
+          /(<(?:p|li|aside|div|section)\b(?![^>]*epub:type)[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*)(>)/gi,
+          (m, openTag, fid, gt) => {
+            if (!idSet.has(fid) || handled.has(fid)) return m;
+            handled.add(fid);
+            return `${openTag} epub:type="footnote"${gt}`;
+          }
+        );
       }
     }
 
